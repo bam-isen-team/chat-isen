@@ -1,0 +1,28 @@
+/*
+ * Design tokens de ChatISEN.
+ * Toutes les couleurs et la police utilisées par les pages sont définies ici,
+ * avec exactement les valeurs qui étaient écrites en dur dans les fichiers CSS.
+ * Ce fichier ne contient que des variables : il ne change le rendu de rien.
+ */
+:root {
+	/* Bleus ISEN */
+	--color-blue-dark: #003879; /* haut du dégradé, textes, boutons */
+	--color-blue: #0057bb; /* bas du dégradé */
+	--color-blue-hover-login: #004ba0; /* survol du bouton de la page Login */
+	--color-blue-hover-registration: #0056b3; /* survol du bouton de la page Registration */
+
+	/* Rouge ISEN */
+	--color-red: #DB0033; /* titres en bandeau, liens */
+
+	/* Neutres */
+	--color-white: #fff;
+	--color-black: #000;
+	--color-grey-light: #efefef; /* fond des cartes / formulaires */
+	--color-grey-border: #ccc; /* bordure des champs email / password */
+
+	/* Dégradé de fond des pages */
+	--gradient-page: linear-gradient(var(--color-blue-dark), var(--color-blue));
+
+	/* Typographie */
+	--font-family: 'Jost', sans-serif;
+}

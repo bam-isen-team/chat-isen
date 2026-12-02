@@ -1,0 +1,459 @@
+//! WebSocket gateway integration tests for Issue #12.
+//!
+//! The unauthenticated-connection test runs without PostgreSQL. The end-to-end
+//! messaging test requires `TEST_DATABASE_URL` to name a dedicated database
+//! ending in `_test` with migrations 001 through 003 applied; run it with
+//! `cargo test --test websocket_flows -- --ignored`.
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use backend::{
+    auth::{jwt::mint_access_token, password::hash_password},
+    config::Config,
+    routes::build_router,
+    state::AppState,
+};
+use deadpool_postgres::{Manager, Pool};
+use futures_util::{SinkExt, StreamExt};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::{env, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
+use tokio_tungstenite::{
+    WebSocketStream, connect_async,
+    tungstenite::{Message, error::ProtocolError, protocol::frame::coding::CloseCode},
+};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+/// Fixed test-only secret accepted by the HTTP and WebSocket test applications.
+const TEST_JWT_SECRET: &str = "Y2hhdC1pc2VuLXRlc3Qtc2VjcmV0";
+/// Client WebSocket type used by the local integration test server.
+type TestWebSocket = WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Build an app with a lazy, unreachable PostgreSQL pool for negative auth tests.
+fn unauthenticated_test_app() -> Router {
+    let pg_config = "host=127.0.0.1 port=1 user=test dbname=chatisen_test"
+        .parse()
+        .expect("valid test database config");
+    let pool = Pool::builder(Manager::new(pg_config, tokio_postgres::NoTls))
+        .build()
+        .expect("build lazy test database pool");
+    let config = Config::new(
+        "postgres://test:test@127.0.0.1:1/chatisen_test".to_owned(),
+        TEST_JWT_SECRET.to_owned(),
+        "127.0.0.1:0".parse().expect("valid bind address"),
+    );
+    build_router(AppState::new(pool, Arc::new(config)))
+}
+
+/// Build the Axum app and connection pool using the dedicated test database.
+fn database_test_app() -> (Router, Pool) {
+    dotenvy::dotenv().ok();
+    let database_url = env::var("TEST_DATABASE_URL")
+        .expect("set TEST_DATABASE_URL to a dedicated PostgreSQL test database");
+    let pg_config: tokio_postgres::Config = database_url
+        .parse()
+        .expect("TEST_DATABASE_URL must be a valid PostgreSQL URL");
+    assert!(
+        pg_config
+            .get_dbname()
+            .unwrap_or_default()
+            .ends_with("_test"),
+        "refusing to run WebSocket integration tests unless database name ends in _test"
+    );
+    let pool = Pool::builder(Manager::new(pg_config, tokio_postgres::NoTls))
+        .max_size(4)
+        .build()
+        .expect("build test database pool");
+    let config = Config::new(
+        database_url,
+        TEST_JWT_SECRET.to_owned(),
+        "127.0.0.1:0".parse().expect("valid bind address"),
+    );
+    (
+        build_router(AppState::new(pool.clone(), Arc::new(config))),
+        pool,
+    )
+}
+
+/// Start an Axum router on an ephemeral local port and return its task handle.
+async fn start_server(app: Router) -> (SocketAddr, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local WebSocket test server");
+    let address = listener.local_addr().expect("read local server address");
+    let task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve WebSocket test app");
+    });
+    (address, task)
+}
+
+/// Insert a uniquely named user and mint a token accepted by the test app.
+async fn create_user(pool: &Pool) -> (Uuid, String) {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let username = format!("t{}", &suffix[..31]);
+    let email = format!("{username}@example.test");
+    let password_hash = hash_password("integration test password").expect("hash password");
+    let client = pool.get().await.expect("database connection");
+    let row = client
+        .query_one(
+            "INSERT INTO users (username, email, password_hash, display_name) \
+             VALUES ($1, $2, $3, $1) RETURNING id",
+            &[&username, &email, &password_hash],
+        )
+        .await
+        .expect("insert test user");
+    let user_id: Uuid = row.get("id");
+    let token = mint_access_token(TEST_JWT_SECRET, &user_id.to_string(), 0)
+        .expect("mint test access token");
+    (user_id, token)
+}
+
+/// Build a bearer-authenticated JSON request for the test router.
+fn json_request(method: &str, uri: &str, token: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("build JSON request")
+}
+
+/// Request a one-use ticket from the same app state that serves the socket.
+async fn request_ticket(app: &Router, token: &str) -> String {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/ws-ticket")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("build WebSocket ticket request"),
+        )
+        .await
+        .expect("WebSocket ticket response");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    response_json(response).await["ticket"]
+        .as_str()
+        .expect("ticket value")
+        .to_owned()
+}
+
+/// Open a socket, authenticate with its one-use ticket, and consume startup frames.
+async fn connect_authenticated(
+    address: SocketAddr,
+    app: &Router,
+    token: &str,
+) -> (TestWebSocket, Vec<String>) {
+    let ticket = request_ticket(app, token).await;
+    let (mut socket, _) = connect_async(format!("ws://{address}/ws"))
+        .await
+        .expect("connect to WebSocket gateway");
+    socket
+        .send(Message::Text(
+            json!({"type": "auth", "ticket": ticket}).to_string().into(),
+        ))
+        .await
+        .expect("send WebSocket authentication frame");
+    assert_eq!(receive_json(&mut socket).await["type"], "connection:ready");
+    let subscriptions = receive_json(&mut socket).await;
+    assert_eq!(subscriptions["type"], "conversations:subscribed");
+    let conversation_ids = subscriptions["conversation_ids"]
+        .as_array()
+        .expect("conversation subscription list")
+        .iter()
+        .map(|value| value.as_str().expect("conversation UUID").to_owned())
+        .collect();
+    (socket, conversation_ids)
+}
+
+/// Receive one JSON text frame from a WebSocket before the test timeout.
+async fn receive_json(socket: &mut TestWebSocket) -> Value {
+    let message = timeout(Duration::from_secs(3), socket.next())
+        .await
+        .expect("timed out waiting for WebSocket frame")
+        .expect("WebSocket stream ended")
+        .expect("read WebSocket frame");
+    match message {
+        Message::Text(text) => serde_json::from_str(text.as_str()).expect("parse event JSON"),
+        other => panic!("expected a JSON text frame, got {other:?}"),
+    }
+}
+
+/// Consume an HTTP response body and decode it as JSON.
+async fn response_json(response: axum::response::Response) -> Value {
+    serde_json::from_slice(
+        &response
+            .into_body()
+            .collect()
+            .await
+            .expect("read response body")
+            .to_bytes(),
+    )
+    .expect("parse response JSON")
+}
+
+/// Remove conversations created by the test users, then delete those users.
+async fn cleanup(pool: &Pool, users: &[Uuid]) {
+    let client = pool.get().await.expect("database connection");
+    for user_id in users {
+        client
+            .execute(
+                "DELETE FROM conversations WHERE created_by = $1",
+                &[user_id],
+            )
+            .await
+            .expect("delete test conversations");
+        client
+            .execute("DELETE FROM users WHERE id = $1", &[user_id])
+            .await
+            .expect("delete test user");
+    }
+}
+
+#[tokio::test]
+/// Reject an unissued ticket with the documented error and close code.
+async fn websocket_rejects_an_invalid_ticket() {
+    let (address, server_task) = start_server(unauthenticated_test_app()).await;
+    let (mut socket, _) = connect_async(format!("ws://{address}/ws"))
+        .await
+        .expect("connect to WebSocket gateway");
+    socket
+        .send(Message::Text(
+            json!({"type": "auth", "ticket": "not-issued"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .expect("send invalid ticket frame");
+
+    let error = receive_json(&mut socket).await;
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "unauthorized");
+    let close = timeout(Duration::from_secs(3), socket.next())
+        .await
+        .expect("timed out waiting for unauthorized close")
+        .expect("WebSocket stream ended")
+        .expect("read close frame");
+    match close {
+        Message::Close(Some(frame)) => assert_eq!(frame.code, CloseCode::Library(4401)),
+        other => panic!("expected unauthorized close frame, got {other:?}"),
+    }
+    server_task.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and migrations 001 through 003"]
+/// Verify authorized broadcasts, durable receipts, room restoration, and catch-up.
+async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
+    let (app, pool) = database_test_app();
+    let (alice_id, alice_token) = create_user(&pool).await;
+    let (bob_id, bob_token) = create_user(&pool).await;
+    let (mallory_id, mallory_token) = create_user(&pool).await;
+
+    let direct = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/conversations/direct",
+            &alice_token,
+            json!({"user_id": bob_id}),
+        ))
+        .await
+        .expect("create direct conversation");
+    assert_eq!(direct.status(), StatusCode::OK);
+    let conversation_id = response_json(direct).await["id"]
+        .as_str()
+        .expect("conversation UUID")
+        .to_owned();
+
+    let (address, server_task) = start_server(app.clone()).await;
+    let (mut alice, alice_rooms) = connect_authenticated(address, &app, &alice_token).await;
+    let (mut bob, bob_rooms) = connect_authenticated(address, &app, &bob_token).await;
+    let (mut mallory, mallory_rooms) = connect_authenticated(address, &app, &mallory_token).await;
+    assert!(alice_rooms.contains(&conversation_id));
+    assert!(bob_rooms.contains(&conversation_id));
+    assert!(!mallory_rooms.contains(&conversation_id));
+
+    alice
+        .send(Message::Text(
+            json!({
+                "type": "message:send",
+                "conversation_id": conversation_id,
+                "content": "first online message"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send message through WebSocket");
+    let alice_message = receive_json(&mut alice).await;
+    let bob_message = receive_json(&mut bob).await;
+    assert_eq!(alice_message["type"], "message:new");
+    assert_eq!(bob_message["type"], "message:new");
+    assert_eq!(alice_message["message"]["id"], bob_message["message"]["id"]);
+    let first_message_id = alice_message["message"]["id"]
+        .as_str()
+        .expect("created message UUID")
+        .to_owned();
+    assert!(
+        timeout(Duration::from_millis(250), mallory.next())
+            .await
+            .is_err()
+    );
+
+    bob.send(Message::Text(
+        json!({
+            "type": "message:delivered",
+            "conversation_id": conversation_id,
+            "message_id": first_message_id
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("send delivery receipt");
+    let delivery_event = receive_json(&mut alice).await;
+    assert_eq!(delivery_event["type"], "message:delivered");
+    assert_eq!(delivery_event["user_id"], bob_id.to_string());
+    let _bob_delivery_event = receive_json(&mut bob).await;
+
+    bob.send(Message::Text(
+        json!({
+            "type": "message:read",
+            "conversation_id": conversation_id,
+            "message_id": first_message_id
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("send read receipt");
+    let read_event = receive_json(&mut alice).await;
+    assert_eq!(read_event["type"], "message:read");
+    assert_eq!(read_event["user_id"], bob_id.to_string());
+    let _bob_read_event = receive_json(&mut bob).await;
+
+    let client = pool.get().await.expect("database connection");
+    let receipts = client
+        .query_one(
+            "SELECT last_delivered_message_id, last_read_message_id, \
+                    last_delivered_at IS NOT NULL AS delivered, \
+                    last_read_at IS NOT NULL AS is_read \
+             FROM conversation_participants \
+             WHERE conversation_id = $1 AND user_id = $2",
+            &[
+                &Uuid::parse_str(&conversation_id).expect("conversation UUID"),
+                &bob_id,
+            ],
+        )
+        .await
+        .expect("load persisted participant receipts");
+    let delivered_id: Option<Uuid> = receipts.get("last_delivered_message_id");
+    let read_id: Option<Uuid> = receipts.get("last_read_message_id");
+    assert_eq!(
+        delivered_id,
+        Some(Uuid::parse_str(&first_message_id).unwrap())
+    );
+    assert_eq!(read_id, Some(Uuid::parse_str(&first_message_id).unwrap()));
+    assert!(receipts.get::<_, bool>("delivered"));
+    assert!(receipts.get::<_, bool>("is_read"));
+
+    bob.send(Message::Close(None))
+        .await
+        .expect("close Bob's WebSocket before disconnecting");
+    let close = timeout(Duration::from_secs(3), bob.next())
+        .await
+        .expect("timed out waiting for Bob's WebSocket to close")
+        .expect("Bob's WebSocket stream ended");
+    match close {
+        Ok(Message::Close(_))
+        | Err(tokio_tungstenite::tungstenite::Error::Protocol(
+            ProtocolError::ResetWithoutClosingHandshake,
+        )) => {}
+        other => panic!("expected a terminal WebSocket close, got {other:?}"),
+    }
+    drop(bob);
+    for content in ["missed message one", "missed message two"] {
+        alice
+            .send(Message::Text(
+                json!({
+                    "type": "message:send",
+                    "conversation_id": conversation_id,
+                    "content": content
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .expect("send message while Bob is disconnected");
+        assert_eq!(receive_json(&mut alice).await["type"], "message:new");
+    }
+
+    let (mut bob, bob_rooms) = connect_authenticated(address, &app, &bob_token).await;
+    assert!(bob_rooms.contains(&conversation_id));
+    let first_page = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/conversations/{conversation_id}/messages/since?after_id={first_message_id}&limit=1"
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {bob_token}"))
+                .body(Body::empty())
+                .expect("build catch-up request"),
+        )
+        .await
+        .expect("catch-up response");
+    assert_eq!(first_page.status(), StatusCode::OK);
+    let first_page = response_json(first_page).await;
+    assert_eq!(first_page["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(first_page["messages"][0]["content"], "missed message one");
+    assert_eq!(first_page["has_more"], true);
+    let next_after_id = first_page["next_after_id"]
+        .as_str()
+        .expect("next catch-up message UUID");
+
+    let second_page = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/conversations/{conversation_id}/messages/since?after_id={next_after_id}&limit=1"
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {bob_token}"))
+                .body(Body::empty())
+                .expect("build next catch-up request"),
+        )
+        .await
+        .expect("next catch-up response");
+    assert_eq!(second_page.status(), StatusCode::OK);
+    let second_page = response_json(second_page).await;
+    assert_eq!(second_page["messages"][0]["content"], "missed message two");
+    assert_eq!(second_page["has_more"], false);
+
+    alice
+        .send(Message::Close(None))
+        .await
+        .expect("close Alice socket");
+    bob.send(Message::Close(None))
+        .await
+        .expect("close Bob socket");
+    mallory
+        .send(Message::Close(None))
+        .await
+        .expect("close Mallory socket");
+    server_task.abort();
+    cleanup(&pool, &[alice_id, bob_id, mallory_id]).await;
+}

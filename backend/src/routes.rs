@@ -19,7 +19,7 @@ use crate::state::AppState;
     info(
         title = "Chat Isen API",
         version = "0.1.0",
-        description = "HTTP API for authentication, conversations, and message history."
+        description = "HTTP API and WebSocket gateway for authentication, conversations, and real-time messaging."
     ),
     paths(
         health,
@@ -28,15 +28,17 @@ use crate::state::AppState;
         crate::auth::handlers::refresh,
         crate::auth::handlers::logout,
         crate::auth::handlers::me,
-        crate::messaging::create_direct_conversation,
-        crate::messaging::create_group_conversation,
-        crate::messaging::list_conversations,
-        crate::messaging::get_conversation,
-        crate::messaging::list_messages,
-        crate::messaging::send_message,
-        crate::messaging::add_participant,
-        crate::messaging::remove_participant,
-        crate::messaging::rename_group
+        crate::messaging::handlers::create_direct_conversation,
+        crate::messaging::handlers::create_group_conversation,
+        crate::messaging::handlers::list_conversations,
+        crate::messaging::handlers::get_conversation,
+        crate::messaging::handlers::list_messages,
+        crate::messaging::handlers::list_messages_since,
+        crate::messaging::handlers::send_message,
+        crate::messaging::handlers::add_participant,
+        crate::messaging::handlers::remove_participant,
+        crate::messaging::handlers::rename_group,
+        crate::websocket::create_ws_ticket
     ),
     components(
         schemas(
@@ -45,14 +47,16 @@ use crate::state::AppState;
             crate::auth::handlers::AuthResponse,
             crate::auth::handlers::UserResponse,
             crate::error::ErrorResponse,
-            crate::messaging::CreateDirectRequest,
-            crate::messaging::CreateGroupRequest,
-            crate::messaging::ConversationResponse,
-            crate::messaging::MessageResponse,
-            crate::messaging::SendMessageRequest,
-            crate::messaging::AddParticipantRequest,
-            crate::messaging::RenameGroupRequest,
-            crate::messaging::MessagesPage
+            crate::messaging::handlers::CreateDirectRequest,
+            crate::messaging::handlers::CreateGroupRequest,
+            crate::messaging::handlers::ConversationResponse,
+            crate::messaging::handlers::MessageResponse,
+            crate::messaging::handlers::SendMessageRequest,
+            crate::messaging::handlers::AddParticipantRequest,
+            crate::messaging::handlers::RenameGroupRequest,
+            crate::messaging::handlers::MessagesPage,
+            crate::messaging::handlers::MessagesSincePage,
+            crate::websocket::WsTicketResponse
         )
     ),
     modifiers(&BearerAuth)
@@ -97,39 +101,51 @@ pub fn build_router(state: AppState) -> Router {
             limit_auth_requests,
         ));
 
-    let current_user_route = Router::new().route("/auth/me", get(crate::auth::handlers::me));
+    let current_user_route = Router::new()
+        .route("/auth/me", get(crate::auth::handlers::me))
+        .route("/auth/ws-ticket", post(crate::websocket::create_ws_ticket));
     let logout_route = Router::new().route("/auth/logout", post(crate::auth::handlers::logout));
     // Keep messaging endpoints together; each handler owns its membership and
     // role checks so those policies stay close to the database operations.
     let messaging_routes = Router::new()
         .route(
             "/conversations/direct",
-            post(crate::messaging::create_direct_conversation),
+            post(crate::messaging::handlers::create_direct_conversation),
         )
         .route(
             "/conversations/groups",
-            post(crate::messaging::create_group_conversation),
+            post(crate::messaging::handlers::create_group_conversation),
         )
-        .route("/conversations", get(crate::messaging::list_conversations))
+        .route(
+            "/conversations",
+            get(crate::messaging::handlers::list_conversations),
+        )
         .route(
             "/conversations/{conversation_id}/messages",
-            get(crate::messaging::list_messages).post(crate::messaging::send_message),
+            get(crate::messaging::handlers::list_messages)
+                .post(crate::messaging::handlers::send_message),
+        )
+        .route(
+            "/conversations/{conversation_id}/messages/since",
+            get(crate::messaging::handlers::list_messages_since),
         )
         .route(
             "/conversations/{conversation_id}/participants",
-            post(crate::messaging::add_participant),
+            post(crate::messaging::handlers::add_participant),
         )
         .route(
             "/conversations/{conversation_id}/participants/{user_id}",
-            axum::routing::delete(crate::messaging::remove_participant),
+            axum::routing::delete(crate::messaging::handlers::remove_participant),
         )
         .route(
             "/conversations/{conversation_id}",
-            get(crate::messaging::get_conversation).patch(crate::messaging::rename_group),
+            get(crate::messaging::handlers::get_conversation)
+                .patch(crate::messaging::handlers::rename_group),
         );
 
     Router::new()
         .route("/health", get(health))
+        .route("/ws", get(crate::websocket::websocket_upgrade))
         .merge(limited_auth_routes)
         .merge(current_user_route)
         .merge(logout_route)

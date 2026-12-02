@@ -15,3 +15,5 @@ pub mod messaging;
 pub mod routes;
 /// State shared by request handlers.
 pub mod state;
+/// Authenticated WebSocket gateway and single-use connection tickets.
+pub mod websocket;

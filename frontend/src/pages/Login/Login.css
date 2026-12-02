@@ -26,25 +26,29 @@
 
 /* --- Carte de connexion -------------------------------------------------- */
 
-.login section {
-	width: 30%;
+.login form {
+	width: min(90%, 420px);
 	border-radius: 50px;
+	background-color: var(--color-grey-light);
+	padding-bottom: 20px;
 }
 
 /* Bandeau rouge en haut de la carte */
-.login h2 {
+.login form h2 {
 	background-color: var(--color-red);
 	padding: 10px;
 	border-top-left-radius: 20px;
 	border-top-right-radius: 20px;
+	margin-top: 0;
 }
 
 /* Corps gris de la carte */
 .loginform {
-	background-color: var(--color-grey-light);
-	margin-top: -20px;
 	border-bottom-left-radius: 50px;
 	border-bottom-right-radius: 50px;
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
 }
 
 /* --- Champs du formulaire ------------------------------------------------ */
@@ -52,7 +56,7 @@
 .loginform label {
 	color: var(--color-blue-dark);
 	text-align: left;
-	margin-left: 5px;
+	margin: 8px 12% 0;
 }
 
 .loginform input {
@@ -61,10 +65,9 @@
 	border-radius: 5px;
 	border-style: solid;
 	padding: 5px;
-	width: 50%;
-	margin-left: 10%;
-	margin-top: 20px;
-	margin-bottom: 10px;
+	box-sizing: border-box;
+	width: 76%;
+	margin: 6px auto 10px;
 }
 
 /* --- Bouton -------------------------------------------------------------- */
@@ -74,7 +77,9 @@
 	background-color: var(--color-blue-dark);
 	border-radius: 10px;
 	padding: 10px;
-	width: 30%;
+	width: 40%;
+	align-self: center;
+	margin-top: 12px;
 	cursor: pointer;
 }
 
@@ -92,4 +97,9 @@
 
 .loginform h3 a {
 	color: var(--color-red);
+}
+
+.loginform p {
+	color: #9b1c31;
+	margin: 12px 10%;
 }

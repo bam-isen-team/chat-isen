@@ -183,6 +183,10 @@ resource "google_secret_manager_secret" "jwt_secret" {
   }
 }
 
+locals {
+  backend_image = var.backend_image != "" ? var.backend_image : "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.docker.repository_id}/backend:latest"
+}
+
 resource "google_compute_instance" "backend" {
   name         = "${var.app_name}-backend"
   zone         = var.zone
@@ -199,10 +203,12 @@ resource "google_compute_instance" "backend" {
     scopes = ["cloud-platform"]
   }
   metadata = {
-    gce-container-declaration = templatefile("${path.module}/container-declaration.yaml.tftpl", {
-      image = var.backend_image != "" ? var.backend_image : "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.docker.repository_id}/backend:latest"
-      port  = var.backend_port
-    })
+    # Container-Optimized OS runs this script at every boot: docker pull + docker run.
+    startup-script = replace(templatefile("${path.module}/backend-startup.sh.tftpl", {
+      image         = local.backend_image
+      registry_host = split("/", local.backend_image)[0]
+      port          = var.backend_port
+    }), "\r\n", "\n")
     enable-oslogin = "TRUE"
   }
   labels     = var.labels
@@ -273,6 +279,9 @@ resource "google_compute_backend_service" "backend" {
   security_policy       = google_compute_security_policy.armor.id
   backend {
     group = google_compute_network_endpoint_group.backend.id
+    # Zonal NEGs (GCE_VM_IP_PORT) do not support UTILIZATION: use RATE (requests per second per endpoint).
+    balancing_mode        = "RATE"
+    max_rate_per_endpoint = 1000
   }
 }
 
@@ -292,7 +301,34 @@ resource "google_compute_security_policy" "armor" {
   }
 }
 
+# These resources are now optional (count): keep existing state entries instead of recreating them.
+moved {
+  from = google_certificate_manager_certificate.https
+  to   = google_certificate_manager_certificate.https[0]
+}
+
+moved {
+  from = google_certificate_manager_certificate_map.https
+  to   = google_certificate_manager_certificate_map.https[0]
+}
+
+moved {
+  from = google_certificate_manager_certificate_map_entry.https
+  to   = google_certificate_manager_certificate_map_entry.https[0]
+}
+
+moved {
+  from = google_compute_target_https_proxy.https
+  to   = google_compute_target_https_proxy.https[0]
+}
+
+moved {
+  from = google_compute_global_forwarding_rule.https
+  to   = google_compute_global_forwarding_rule.https[0]
+}
+
 resource "google_certificate_manager_certificate" "https" {
+  count       = var.domain_name == "" ? 0 : 1
   name        = "${var.app_name}-cert"
   description = "Managed TLS certificate for ${var.domain_name}"
   scope       = "DEFAULT"
@@ -303,13 +339,15 @@ resource "google_certificate_manager_certificate" "https" {
 }
 
 resource "google_certificate_manager_certificate_map" "https" {
-  name = "${var.app_name}-cert-map"
+  count = var.domain_name == "" ? 0 : 1
+  name  = "${var.app_name}-cert-map"
 }
 
 resource "google_certificate_manager_certificate_map_entry" "https" {
+  count        = var.domain_name == "" ? 0 : 1
   name         = "${var.app_name}-cert-entry"
-  map          = google_certificate_manager_certificate_map.https.name
-  certificates = [google_certificate_manager_certificate.https.id]
+  map          = google_certificate_manager_certificate_map.https[0].name
+  certificates = [google_certificate_manager_certificate.https[0].id]
   hostname     = var.domain_name
 }
 
@@ -319,16 +357,34 @@ resource "google_compute_url_map" "https" {
 }
 
 resource "google_compute_target_https_proxy" "https" {
+  count           = var.domain_name == "" ? 0 : 1
   name            = "${var.app_name}-https-proxy"
   url_map         = google_compute_url_map.https.id
-  certificate_map = "//certificatemanager.googleapis.com/${google_certificate_manager_certificate_map.https.id}"
+  certificate_map = "//certificatemanager.googleapis.com/${google_certificate_manager_certificate_map.https[0].id}"
 }
 
 resource "google_compute_global_forwarding_rule" "https" {
+  count                 = var.domain_name == "" ? 0 : 1
   name                  = "${var.app_name}-https-forwarding-rule"
   ip_address            = google_compute_global_address.lb.address
-  target                = google_compute_target_https_proxy.https.id
+  target                = google_compute_target_https_proxy.https[0].id
   port_range            = "443"
+  load_balancing_scheme = "EXTERNAL_MANAGED"
+}
+
+# Without a backend domain there is no managed certificate: the load balancer is reachable over HTTP on its IP.
+resource "google_compute_target_http_proxy" "http" {
+  count   = var.domain_name == "" ? 1 : 0
+  name    = "${var.app_name}-http-proxy"
+  url_map = google_compute_url_map.https.id
+}
+
+resource "google_compute_global_forwarding_rule" "http" {
+  count                 = var.domain_name == "" ? 1 : 0
+  name                  = "${var.app_name}-http-forwarding-rule"
+  ip_address            = google_compute_global_address.lb.address
+  target                = google_compute_target_http_proxy.http[0].id
+  port_range            = "80"
   load_balancing_scheme = "EXTERNAL_MANAGED"
 }
 
@@ -344,31 +400,6 @@ resource "google_logging_project_bucket_config" "application" {
   location       = "global"
   bucket_id      = "${var.app_name}-application"
   retention_days = 30
-}
-
-resource "google_project_iam_member" "log_sink_bucket_writer" {
-  project = var.project_id
-  role    = "roles/logging.bucketWriter"
-  member  = google_logging_project_sink.application.writer_identity
-}
-
-resource "google_monitoring_alert_policy" "backend_down" {
-  display_name = "${var.app_name}: backend VM unavailable"
-  combiner     = "OR"
-  conditions {
-    display_name = "Backend VM uptime check"
-    condition_threshold {
-      filter          = "metric.type=\"compute.googleapis.com/instance/uptime\" AND resource.type=\"gce_instance\" AND resource.label.instance_name=\"${google_compute_instance.backend.name}\""
-      comparison      = "COMPARISON_LT"
-      threshold_value = 1
-      duration        = "300s"
-      aggregations {
-        alignment_period   = "60s"
-        per_series_aligner = "ALIGN_MEAN"
-      }
-    }
-  }
-  notification_channels = []
 }
 
 resource "google_iam_workload_identity_pool" "github" {

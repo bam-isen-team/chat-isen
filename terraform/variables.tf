@@ -22,8 +22,25 @@ variable "app_name" {
 }
 
 variable "domain_name" {
-  description = "DNS name served by the HTTPS load balancer. Point its A record to the output IP."
+  description = "DNS name served by the HTTPS load balancer (managed certificate). Point its A record to the output IP. Leave empty while the backend has no domain: the load balancer is then served over HTTP on its IP only."
   type        = string
+  default     = ""
+}
+
+variable "frontend_domain_name" {
+  description = "Custom domain for the frontend on Firebase Hosting, for example chat.example.com. Must differ from domain_name. Leave empty until the domain is known."
+  type        = string
+  default     = ""
+}
+
+variable "firebase_hosting_site_id" {
+  description = "Globally unique Firebase Hosting site ID (lowercase letters, digits and hyphens). Defaults to PROJECT_ID-web."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.firebase_hosting_site_id == "" || can(regex("^[a-z0-9][a-z0-9-]{4,28}[a-z0-9]$", var.firebase_hosting_site_id))
+    error_message = "firebase_hosting_site_id must be 6 to 30 characters: lowercase letters, digits and hyphens."
+  }
 }
 
 variable "network_cidr" {
@@ -63,9 +80,9 @@ variable "turn_udp_ports" {
 }
 
 variable "sql_tier" {
-  description = "Cloud SQL machine tier."
+  description = "Cloud SQL machine tier. db-perf-optimized-N-* tiers are Enterprise Plus; db-custom-* tiers are not accepted with it."
   type        = string
-  default     = "db-custom-2-7680"
+  default     = "db-perf-optimized-N-2"
 }
 
 variable "sql_password" {

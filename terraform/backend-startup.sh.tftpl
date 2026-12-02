@@ -1,0 +1,30 @@
+#!/bin/bash
+# Startup script of the backend VM (Container-Optimized OS): pulls the backend
+# image from Artifact Registry and runs it. It replaces the deprecated
+# gce-container-declaration metadata. It runs again on every boot.
+set -u
+
+IMAGE="${image}"
+REGISTRY_HOST="${registry_host}"
+
+# Docker credentials for Artifact Registry, using the VM service account.
+export HOME=/home/chronos
+mkdir -p "$HOME"
+docker-credential-gcr configure-docker --registries="$REGISTRY_HOST"
+
+# The image may be pushed by CI after the VM is created: retry for about 10 minutes.
+for attempt in $(seq 1 40); do
+  if docker pull "$IMAGE"; then
+    break
+  fi
+  echo "docker pull $IMAGE failed (attempt $attempt/40), retrying in 15s"
+  sleep 15
+done
+
+docker rm -f backend 2>/dev/null || true
+docker run -d \
+  --name backend \
+  --restart=always \
+  -p ${port}:${port} \
+  -e BACKEND_BIND_ADDR=0.0.0.0:${port} \
+  "$IMAGE"

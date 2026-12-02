@@ -6,6 +6,10 @@ terraform {
       source  = "hashicorp/google"
       version = ">= 6.0, < 9.0"
     }
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = ">= 6.0, < 9.0"
+    }
   }
 }
 
@@ -13,6 +17,14 @@ provider "google" {
   project = var.project_id
   region  = var.region
   zone    = var.zone
+}
+
+# Firebase resources (project, Hosting site, custom domain) are only available in google-beta.
+provider "google-beta" {
+  project               = var.project_id
+  region                = var.region
+  zone                  = var.zone
+  user_project_override = true
 }
 
 locals {
@@ -23,9 +35,11 @@ locals {
     "logging.googleapis.com",
     "monitoring.googleapis.com",
     "secretmanager.googleapis.com",
+    "serviceusage.googleapis.com",
     "servicenetworking.googleapis.com",
     "sqladmin.googleapis.com",
     "storage.googleapis.com",
+    "firebase.googleapis.com",
     "firebasehosting.googleapis.com",
     "iam.googleapis.com",
   ])

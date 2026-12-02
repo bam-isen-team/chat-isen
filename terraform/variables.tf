@@ -26,6 +26,22 @@ variable "domain_name" {
   type        = string
 }
 
+variable "frontend_domain_name" {
+  description = "Custom domain for the frontend on Firebase Hosting, for example chat.example.com. Must differ from domain_name. Leave empty until the domain is known."
+  type        = string
+  default     = ""
+}
+
+variable "firebase_hosting_site_id" {
+  description = "Globally unique Firebase Hosting site ID (lowercase letters, digits and hyphens). Defaults to PROJECT_ID-web."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.firebase_hosting_site_id == "" || can(regex("^[a-z0-9][a-z0-9-]{4,28}[a-z0-9]$", var.firebase_hosting_site_id))
+    error_message = "firebase_hosting_site_id must be 6 to 30 characters: lowercase letters, digits and hyphens."
+  }
+}
+
 variable "network_cidr" {
   description = "Primary VPC subnet CIDR."
   type        = string

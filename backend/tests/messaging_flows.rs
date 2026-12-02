@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 const TEST_JWT_SECRET: &str = "Y2hhdC1pc2VuLXRlc3Qtc2VjcmV0";
 
+/// Build the Axum app and connection pool using the dedicated test database.
 fn test_app() -> (Router, Pool) {
     dotenvy::dotenv().ok();
     let database_url = env::var("TEST_DATABASE_URL")
@@ -52,6 +53,7 @@ fn test_app() -> (Router, Pool) {
     )
 }
 
+/// Insert a uniquely named user and mint a token accepted by the test app.
 async fn create_user(pool: &Pool) -> (Uuid, String) {
     let suffix = Uuid::new_v4().simple().to_string();
     let username = format!("t{}", &suffix[..31]);
@@ -72,6 +74,7 @@ async fn create_user(pool: &Pool) -> (Uuid, String) {
     (user_id, token)
 }
 
+/// Build a JSON request carrying the supplied test user's bearer token.
 fn json_request(method: &str, uri: &str, token: &str, body: Value) -> Request<Body> {
     Request::builder()
         .method(method)
@@ -82,6 +85,7 @@ fn json_request(method: &str, uri: &str, token: &str, body: Value) -> Request<Bo
         .expect("build JSON request")
 }
 
+/// Consume an HTTP response body and decode it as JSON.
 async fn response_json(response: axum::response::Response) -> Value {
     serde_json::from_slice(
         &response
@@ -94,6 +98,7 @@ async fn response_json(response: axum::response::Response) -> Value {
     .expect("parse response JSON")
 }
 
+/// Remove conversations created by the test users, then delete those users.
 async fn cleanup(pool: &Pool, users: &[Uuid]) {
     let client = pool.get().await.expect("database connection");
     for user_id in users {
@@ -113,6 +118,7 @@ async fn cleanup(pool: &Pool, users: &[Uuid]) {
 
 #[tokio::test]
 #[ignore = "requires a dedicated TEST_DATABASE_URL and applied migrations"]
+/// Checks direct-conversation reuse, chronological cursors, and membership privacy.
 async fn direct_conversations_are_reused_and_history_is_private_and_paginated() {
     let (app, pool) = test_app();
     let (alice_id, alice_token) = create_user(&pool).await;
@@ -247,6 +253,7 @@ async fn direct_conversations_are_reused_and_history_is_private_and_paginated() 
 
 #[tokio::test]
 #[ignore = "requires a dedicated TEST_DATABASE_URL and applied migrations"]
+/// Checks optional group names and admin-only participant and name management.
 async fn only_group_admins_can_manage_participants_or_rename_groups() {
     let (app, pool) = test_app();
     let (alice_id, alice_token) = create_user(&pool).await;

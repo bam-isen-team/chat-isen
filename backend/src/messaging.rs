@@ -1,4 +1,10 @@
 //! Conversation and message endpoints with membership-based access control.
+//!
+//! Handlers in this module validate the signed-in user's current token version
+//! before reading or changing messaging data. Conversation membership gates
+//! reads and sends; group administration additionally requires the `admin`
+//! role. Database writes that span multiple rows use transactions so a
+//! conversation cannot be left half-created or without an administrator.
 
 use axum::{
     Json,
@@ -16,80 +22,124 @@ use crate::{
     state::AppState,
 };
 
+/// Default number of messages returned by a history request.
 const PAGE_SIZE_DEFAULT: i64 = 50;
+/// Largest page size accepted by the history endpoint.
 const PAGE_SIZE_MAX: i64 = 100;
+/// Maximum number of characters accepted for a group name.
 const GROUP_NAME_MAX: usize = 100;
+/// Maximum number of initial, non-creator group participants.
 const GROUP_PARTICIPANTS_MAX: usize = 100;
+/// Maximum number of characters accepted in a message body.
 const MESSAGE_CONTENT_MAX: usize = 4000;
 
+/// JSON body for creating or retrieving a direct conversation.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateDirectRequest {
-    /// The other user in the direct conversation.
+    /// UUID of the other participant; it must differ from the authenticated user.
     user_id: Uuid,
 }
 
+/// JSON body for creating a group conversation.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateGroupRequest {
-    /// Optional group name.
+    /// Optional group name; whitespace-only names are treated as absent.
     name: Option<String>,
-    /// Initial participants; the creator is added as an admin automatically.
+    /// Initial participants other than the creator, who is added as an admin.
     participant_ids: Vec<Uuid>,
 }
 
+/// JSON body for sending a message.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SendMessageRequest {
-    /// Plain-text message content, between 1 and 4000 characters.
+    /// Plain-text content; it is trimmed and must contain 1–4000 characters.
     content: String,
 }
 
+/// JSON body for adding one participant to a group.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct AddParticipantRequest {
+    /// UUID of the existing user to add.
     user_id: Uuid,
 }
 
+/// JSON body for changing a group's optional name.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RenameGroupRequest {
-    /// New group name; null or an empty string clears the optional name.
+    /// New name; `null`, an empty string, or whitespace clears the name.
     name: Option<String>,
 }
 
+/// Conversation metadata visible to one of its participants.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ConversationResponse {
+    /// Stable conversation UUID.
     id: Uuid,
+    /// Conversation kind, currently `private` or `group`.
     kind: String,
+    /// Optional name; normally absent for direct conversations.
     name: Option<String>,
+    /// Creator UUID, or `None` if the creator account was deleted.
     created_by: Option<Uuid>,
+    /// Creation time in RFC 3339 format.
     created_at: String,
+    /// Last activity or metadata update time in RFC 3339 format.
     updated_at: String,
+    /// Requesting participant's role (`admin` or `member`).
     role: String,
 }
 
+/// One message in a history page or send response.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct MessageResponse {
+    /// Stable message UUID.
     id: Uuid,
+    /// Parent conversation UUID.
     conversation_id: Uuid,
+    /// Sender UUID, or `None` if the sender account was deleted.
     sender_id: Option<Uuid>,
+    /// Plain-text message body.
     content: String,
+    /// Message creation time in RFC 3339 format.
     created_at: String,
+    /// Last message update time in RFC 3339 format.
     updated_at: String,
 }
 
+/// One chronological slice of a conversation's message history.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct MessagesPage {
+    /// Messages ordered from oldest to newest within this page.
     messages: Vec<MessageResponse>,
+    /// Whether older messages remain before this page.
     has_more: bool,
+    /// Timestamp component of the cursor for the next older page.
     next_before_created_at: Option<String>,
+    /// UUID component of the cursor for the next older page.
     next_before_id: Option<Uuid>,
 }
 
+/// Query parameters for cursor-based message history.
 #[derive(Debug, Deserialize)]
 pub struct HistoryQuery {
+    /// Requested page size; defaults to 50 and is capped at 100.
     limit: Option<i64>,
+    /// RFC 3339 timestamp paired with `before_id` for older-page requests.
     before_created_at: Option<String>,
+    /// Message UUID paired with `before_created_at` to break timestamp ties.
     before_id: Option<Uuid>,
 }
 
-/// Create a direct conversation, reusing the existing pair when present.
+/// Create a direct conversation, or return the existing conversation for that pair.
+///
+/// The two UUIDs are sorted before constructing `direct_pair_key`, so both
+/// participants produce the same key regardless of who starts the request.
+/// The conversation and its two participant rows are written in one
+/// transaction. The database's unique key resolves concurrent create requests.
+///
+/// # Errors
+/// Returns `400` for self-conversations or an unknown user, `401` for an
+/// invalid or stale access token, and `500` for database failures.
 #[utoipa::path(
     post,
     path = "/conversations/direct",
@@ -132,12 +182,14 @@ pub(crate) async fn create_direct_conversation(
         return Err(AppError::Validation("participant does not exist".into()));
     }
 
+    // Canonicalize the pair so A→B and B→A address the same unique key.
     let (low, high) = if identity.user_id < request.user_id {
         (identity.user_id, request.user_id)
     } else {
         (request.user_id, identity.user_id)
     };
     let pair_key = format!("{low}:{high}");
+    // `ON CONFLICT` makes creation idempotent, including concurrent requests.
     let inserted = transaction
         .query_opt(
             "INSERT INTO conversations (kind, direct_pair_key, created_by) \
@@ -179,7 +231,16 @@ pub(crate) async fn create_direct_conversation(
         .map(Json)
 }
 
-/// Create a group conversation and add the creator as its first administrator.
+/// Create a group and add the creator as its first administrator.
+///
+/// The creator's UUID is removed from the supplied participant list, then
+/// duplicate IDs are removed. A group must contain at least one other valid
+/// user and cannot exceed [`GROUP_PARTICIPANTS_MAX`] initial participants.
+/// The conversation and all membership rows commit atomically.
+///
+/// # Errors
+/// Returns `400` for an invalid name or participant list, `401` for an invalid
+/// or stale access token, and `500` for database failures.
 #[utoipa::path(
     post,
     path = "/conversations/groups",
@@ -199,6 +260,7 @@ pub(crate) async fn create_group_conversation(
 ) -> Result<(StatusCode, Json<ConversationResponse>), AppError> {
     validate_identity(&state, identity).await?;
     let name = normalize_group_name(request.name)?;
+    // The creator is inserted separately with the admin role below.
     let mut participants = request.participant_ids;
     participants.retain(|user_id| *user_id != identity.user_id);
     participants.sort_unstable();
@@ -266,6 +328,9 @@ pub(crate) async fn create_group_conversation(
 }
 
 /// List conversations for the authenticated participant only.
+///
+/// The join filters results by the current user's membership and includes
+/// that user's role in each response. Results are ordered by recent activity.
 #[utoipa::path(
     get,
     path = "/conversations",
@@ -296,7 +361,10 @@ pub(crate) async fn list_conversations(
     Ok(Json(rows.into_iter().map(conversation_from_row).collect()))
 }
 
-/// Retrieve conversation metadata for a participant only.
+/// Retrieve conversation metadata for one of its participants.
+///
+/// Returns `403 Forbidden` when the caller has no membership, including when
+/// the requested conversation does not exist, so its existence is not exposed.
 #[utoipa::path(
     get,
     path = "/conversations/{conversation_id}",
@@ -319,7 +387,19 @@ pub(crate) async fn get_conversation(
         .map(Json)
 }
 
-/// Return a deterministic, cursor-paginated message history in chronological order.
+/// Return a deterministic, cursor-paginated message history.
+///
+/// The database query reads newest-first with `(created_at, id)` as a stable
+/// cursor key. It fetches one extra row to determine `has_more`, removes that
+/// sentinel row, then reverses the retained page to chronological order. When
+/// older rows remain, the cursor points to the oldest message in this page.
+///
+/// Both cursor fields must be supplied together. The timestamp must be RFC
+/// 3339, and `limit` must be between 1 and [`PAGE_SIZE_MAX`].
+///
+/// # Errors
+/// Returns `400` for an invalid limit or cursor, `401` for an invalid or stale
+/// access token, `403` for a non-participant, and `500` for database failures.
 #[utoipa::path(
     get,
     path = "/conversations/{conversation_id}/messages",
@@ -389,10 +469,13 @@ pub(crate) async fn list_messages(
         )
         .await
         .map_err(|err| db_error(err, "loading message history"))?;
+    // The extra row indicates another page; it must not be returned to the client.
     let has_more = rows.len() as i64 > limit;
     if has_more {
         rows.pop();
     }
+    // Rows are still newest-first here, so the last retained row is the oldest
+    // item in the page and the correct boundary for the next older request.
     let next_cursor = if has_more {
         rows.last().map(message_from_row)
     } else {
@@ -411,6 +494,15 @@ pub(crate) async fn list_messages(
 }
 
 /// Send a message only when the authenticated user belongs to the conversation.
+///
+/// Membership is locked with `FOR KEY SHARE` in the same transaction as the
+/// insert. This prevents a concurrent participant removal from racing the
+/// authorization check. Message creation and the conversation activity update
+/// commit together.
+///
+/// # Errors
+/// Returns `400` for blank or overlong content, `401` for an invalid or stale
+/// access token, `403` for a non-participant, and `500` for database failures.
 #[utoipa::path(
     post,
     path = "/conversations/{conversation_id}/messages",
@@ -478,7 +570,15 @@ pub(crate) async fn send_message(
     Ok((StatusCode::CREATED, Json(message_from_row(&row))))
 }
 
-/// Add a participant to a group conversation; only group admins may do so.
+/// Add an existing user to a group; only group admins may do so.
+///
+/// Adding an existing participant is idempotent and still returns `204`.
+/// Authorization and insertion run in one transaction while holding a lock on
+/// the conversation, preventing an admin removal from racing this operation.
+///
+/// # Errors
+/// Returns `400` for an invalid target, `401` for an invalid or stale access
+/// token, `403` unless the caller is a group admin, and `500` on database errors.
 #[utoipa::path(
     post,
     path = "/conversations/{conversation_id}/participants",
@@ -536,7 +636,15 @@ pub(crate) async fn add_participant(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Remove a group participant; only group admins may do so.
+/// Remove a participant from a group; only group admins may do so.
+///
+/// The transaction serializes admin changes for this conversation and refuses
+/// to remove the last admin. A missing target membership returns `403`.
+///
+/// # Errors
+/// Returns `400` if the change would leave no admins, `401` for an invalid or
+/// stale access token, `403` unless the caller is a group admin or the target
+/// is a participant, and `500` on database errors.
 #[utoipa::path(
     delete,
     path = "/conversations/{conversation_id}/participants/{user_id}",
@@ -606,7 +714,15 @@ pub(crate) async fn remove_participant(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Rename or clear a group name; only group admins may do so.
+/// Rename or clear a group's optional name; only group admins may do so.
+///
+/// The name is trimmed; `null`, empty, or whitespace-only values clear it.
+/// The admin check and update share a transaction and a conversation lock.
+///
+/// # Errors
+/// Returns `400` for a name longer than [`GROUP_NAME_MAX`], `401` for an
+/// invalid or stale access token, `403` unless the caller is a group admin,
+/// and `500` on database errors.
 #[utoipa::path(
     patch,
     path = "/conversations/{conversation_id}",
@@ -649,6 +765,10 @@ pub(crate) async fn rename_group(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Reject deleted users and access tokens invalidated by a token-version change.
+///
+/// JWT signature verification happens in [`AuthIdentity`]'s extractor. This
+/// database lookup adds the current-account check required for messaging.
 async fn validate_identity(state: &AppState, identity: AuthIdentity) -> Result<(), AppError> {
     let client = state
         .pool
@@ -670,6 +790,7 @@ async fn validate_identity(state: &AppState, identity: AuthIdentity) -> Result<(
     Ok(())
 }
 
+/// Return the user's role in a conversation or hide the conversation with 403.
 async fn ensure_participant(
     state: &AppState,
     conversation_id: Uuid,
@@ -691,6 +812,10 @@ async fn ensure_participant(
         .ok_or(AppError::Forbidden)
 }
 
+/// Lock a conversation and verify that the caller is one of its group admins.
+///
+/// The conversation lock serializes admin mutations. Membership is read in a
+/// separate statement after acquiring the lock so it sees a prior admin change.
 async fn require_group_admin_in_transaction(
     transaction: &tokio_postgres::Transaction<'_>,
     conversation_id: Uuid,
@@ -721,6 +846,7 @@ async fn require_group_admin_in_transaction(
     Ok(())
 }
 
+/// Load metadata only when the requesting user is a participant.
 async fn load_conversation(
     state: &AppState,
     conversation_id: Uuid,
@@ -745,6 +871,7 @@ async fn load_conversation(
     Ok(conversation_from_row(row))
 }
 
+/// Convert a PostgreSQL conversation row into the public JSON response shape.
 fn conversation_from_row(row: tokio_postgres::Row) -> ConversationResponse {
     let created_at: DateTime<Utc> = row.get("created_at");
     let updated_at: DateTime<Utc> = row.get("updated_at");
@@ -759,6 +886,7 @@ fn conversation_from_row(row: tokio_postgres::Row) -> ConversationResponse {
     }
 }
 
+/// Convert a PostgreSQL message row into the public JSON response shape.
 fn message_from_row(row: &tokio_postgres::Row) -> MessageResponse {
     let created_at: DateTime<Utc> = row.get("created_at");
     let updated_at: DateTime<Utc> = row.get("updated_at");
@@ -772,6 +900,7 @@ fn message_from_row(row: &tokio_postgres::Row) -> MessageResponse {
     }
 }
 
+/// Trim a group name, map blank values to `None`, and enforce the schema limit.
 fn normalize_group_name(name: Option<String>) -> Result<Option<String>, AppError> {
     let name = name
         .map(|value| value.trim().to_owned())
@@ -787,6 +916,7 @@ fn normalize_group_name(name: Option<String>) -> Result<Option<String>, AppError
     Ok(name)
 }
 
+/// Log the internal database cause and return a generic API error to the client.
 fn db_error(error: impl std::fmt::Display, action: &str) -> AppError {
     tracing::error!(cause = %error, action, "messaging database operation failed");
     AppError::Internal
@@ -797,6 +927,7 @@ mod tests {
     use super::{GROUP_NAME_MAX, normalize_group_name};
 
     #[test]
+    /// Whitespace-only group names are treated as absent and other names are trimmed.
     fn group_name_is_optional_and_trimmed() {
         assert_eq!(normalize_group_name(None).unwrap(), None);
         assert_eq!(
@@ -809,6 +940,7 @@ mod tests {
     }
 
     #[test]
+    /// Accept names up to the database limit and reject longer names.
     fn group_name_obeys_the_schema_limit() {
         assert!(normalize_group_name(Some("x".repeat(GROUP_NAME_MAX))).is_ok());
         assert!(normalize_group_name(Some("x".repeat(GROUP_NAME_MAX + 1))).is_err());

@@ -57,6 +57,7 @@ use crate::state::AppState;
     ),
     modifiers(&BearerAuth)
 )]
+/// Generated OpenAPI document served by Swagger UI and the JSON endpoint.
 pub struct ApiDoc;
 
 /// Register the Bearer JWT scheme used by the current-user endpoint.
@@ -80,6 +81,10 @@ impl Modify for BearerAuth {
 }
 
 /// Build the HTTP router and apply shared state and authentication policies.
+///
+/// Messaging handlers validate the current token version and conversation
+/// membership themselves. CORS is limited to the local frontend origin and
+/// the HTTP methods and headers currently used by the API.
 pub fn build_router(state: AppState) -> Router {
     // Only password/refresh operations consume these quotas; GET /auth/me is
     // authenticated but does not use the request-rate buckets.
@@ -94,6 +99,8 @@ pub fn build_router(state: AppState) -> Router {
 
     let current_user_route = Router::new().route("/auth/me", get(crate::auth::handlers::me));
     let logout_route = Router::new().route("/auth/logout", post(crate::auth::handlers::logout));
+    // Keep messaging endpoints together; each handler owns its membership and
+    // role checks so those policies stay close to the database operations.
     let messaging_routes = Router::new()
         .route(
             "/conversations/direct",

@@ -1,107 +1,218 @@
 /* ==========================================================================
    Page Registration
    Couleurs et police : voir src/styles/tokens.css
+   Toutes les classes sont préfixées par « registration- » : avec Vite, le CSS
+   de chaque page est chargé partout, un nom générique (ou un id comme
+   #email / #password) toucherait aussi les autres pages.
    ========================================================================== */
 
 /* --- Conteneur de la page ------------------------------------------------ */
 
-.registration {
-	text-align: center;
+.registration-page {
 	display: flex;
 	flex-direction: column;
 	align-items: center;
 	justify-content: center;
-	height: 100vh;
+	gap: 20px;
+	min-height: 100vh;
 	width: 100%;
 	box-sizing: border-box;
+	padding: 32px 16px;
 	font-family: var(--font-family);
 	background: var(--gradient-page);
+	text-align: center;
+}
+
+.registration-logo {
+	display: block;
+	width: 160px;
+	height: 160px;
+}
+
+/* --- Carte --------------------------------------------------------------- */
+
+.registration-card {
+	width: min(100%, 460px);
+	box-sizing: border-box;
+	overflow: hidden; /* le bandeau rouge suit l'arrondi de la carte */
+	border-radius: 20px 20px 50px 50px;
+	background-color: var(--color-grey-light);
 }
 
 /* Titre en bandeau rouge */
-.registration h1 {
+.registration-card-header {
+	margin: 0;
+	padding: 12px;
 	background-color: var(--color-red);
-	text-align: center;
-	padding: 10px;
-	border-radius: 10px;
+	color: var(--color-white);
+	font-size: 26px;
+	font-weight: 600;
 }
 
-/* Texte d'introduction (et messages d'erreur / de succès) */
-.registration p {
-	background-color: var(--color-grey-light);
-	padding: 25px;
+.registration-card-body {
+	padding: 20px 40px 28px;
+}
+
+/* Texte d'introduction */
+.registration-intro {
+	margin: 0 0 20px;
 	color: var(--color-blue-dark);
-	margin-top: -30px;
+	font-size: 15px;
+	line-height: 1.5;
 }
 
 /* --- Formulaire ---------------------------------------------------------- */
 
-.registration form {
+.registration-form {
 	display: flex;
 	flex-direction: column;
-	background-color: var(--color-grey-light);
-	border-bottom-left-radius: 50px;
-	border-bottom-right-radius: 50px;
-	margin-top: -17px;
+	align-items: stretch;
+	margin: 0;
 }
 
-.registration label {
+.registration-label {
 	color: var(--color-blue-dark);
 	text-align: left;
-	margin-left: 30%;
+	font-size: 15px;
+	font-weight: 500;
+	margin-bottom: 6px;
 }
 
-.registration input {
+.registration-input {
+	width: 100%;
+	box-sizing: border-box;
+	margin: 0 0 16px;
+	padding: 10px 12px;
+	border: 1px solid var(--color-grey-border);
+	border-radius: 6px;
 	background-color: var(--color-white);
 	color: var(--color-black);
-	border-radius: 5px;
-	border-style: solid;
-	padding: 5px;
-	width: 40%;
-	margin-left: 30%;
-	margin-top: 20px;
-	margin-bottom: 10px;
+	font: inherit;
+	font-size: 16px; /* 16px évite le zoom automatique sur iOS */
+	transition: border-color 0.15s ease;
+}
+
+.registration-input:hover {
+	border-color: var(--color-blue);
+}
+
+.registration-input:focus-visible {
+	outline: 2px solid var(--color-blue-dark);
+	outline-offset: 1px;
+	border-color: var(--color-blue-dark);
+}
+
+/* Champ invalide, seulement après que l'utilisateur l'a modifié */
+.registration-input:user-invalid {
+	border-color: var(--color-red);
+}
+
+/* --- Messages d'erreur / de succès -------------------------------------- */
+
+.registration-message {
+	margin: 0 0 16px;
+	padding: 10px 12px;
+	border-left: 4px solid;
+	border-radius: 6px;
+	background-color: var(--color-white);
+	font-size: 14px;
+	text-align: left;
+}
+
+.registration-message--error {
+	color: var(--color-error);
+}
+
+.registration-message--success {
+	color: var(--color-blue-dark);
 }
 
 /* --- Bouton -------------------------------------------------------------- */
 
-.registration button {
-	color: var(--color-white);
-	background-color: var(--color-blue-dark);
+.registration-button {
+	align-self: center;
+	min-width: 50%;
+	margin-top: 4px;
+	padding: 12px 24px;
+	border: none;
 	border-radius: 10px;
-	padding: 10px;
-	width: 30%;
+	background-color: var(--color-blue-dark);
+	color: var(--color-white);
+	font: inherit;
+	font-size: 16px;
+	font-weight: 600;
 	cursor: pointer;
-	margin-left: 35%;
-	margin-bottom: 20px;
+	transition:
+		background-color 0.15s ease,
+		transform 0.15s ease;
 }
 
-.registration button:hover {
+.registration-button:hover:enabled {
 	background-color: var(--color-blue-hover-registration);
-	transform: scale(1.08);
+	transform: scale(1.04);
+}
+
+.registration-button:focus-visible {
+	outline: 2px solid var(--color-blue-dark);
+	outline-offset: 3px;
+}
+
+.registration-button:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
 }
 
 /* --- Lien vers la connexion --------------------------------------------- */
 
-.registration h2 {
+.registration-switch {
+	margin: 20px 0 0;
 	color: var(--color-blue-dark);
-	padding-bottom: 20px;
+	font-size: 16px;
+	font-weight: 500;
 }
 
-.registration h2 a {
+.registration-switch a {
 	color: var(--color-red);
+	font-weight: 600;
+	text-underline-offset: 3px;
 }
 
-/* --- Sélecteurs par id --------------------------------------------------- */
-/* Les trois règles identiques #name / #email / #password ont été regroupées
-   en une seule (même effet). Attention : ces sélecteurs ne sont pas limités à
-   la page Registration, ils s'appliquent aussi au champ #password de Login. */
+.registration-switch a:hover {
+	text-decoration-thickness: 2px;
+}
 
-#name,
-#email,
-#password {
-	border: 1px solid var(--color-grey-border);
-	border-radius: 4px;
-	padding: 0.5rem;
-	margin-bottom: 1rem;
+.registration-switch a:focus-visible {
+	outline: 2px solid var(--color-red);
+	outline-offset: 2px;
+	border-radius: 2px;
+}
+
+/* --- Petits écrans ------------------------------------------------------- */
+
+@media (max-width: 480px) {
+	.registration-page {
+		gap: 14px;
+		padding: 24px 12px;
+	}
+
+	.registration-logo {
+		width: 110px;
+		height: 110px;
+	}
+
+	.registration-card {
+		border-radius: 20px 20px 32px 32px;
+	}
+
+	.registration-card-header {
+		font-size: 22px;
+	}
+
+	.registration-card-body {
+		padding: 16px 20px 24px;
+	}
+
+	.registration-button {
+		width: 100%;
+	}
 }

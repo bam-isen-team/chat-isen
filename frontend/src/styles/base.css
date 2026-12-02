@@ -1,0 +1,11 @@
+/*
+ * Styles de base communs à toutes les pages.
+ * Volontairement minimal : seulement ce que le navigateur fait de travers
+ * par défaut et qui casse les pages en plein écran (height: 100vh).
+ */
+
+/* Le body a une marge de 8px par défaut : elle laissait un liseré autour du
+   dégradé et provoquait une barre de défilement inutile. */
+body {
+	margin: 0;
+}

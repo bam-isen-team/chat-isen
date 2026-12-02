@@ -13,6 +13,7 @@
 
 	/* Rouge ISEN */
 	--color-red: #DB0033; /* titres en bandeau, liens */
+	--color-error: #9b1c31; /* texte des messages d'erreur (valeur reprise de Login.css) */
 
 	/* Neutres */
 	--color-white: #fff;

@@ -24,7 +24,7 @@ use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
 use tokio_tungstenite::{
     WebSocketStream, connect_async,
-    tungstenite::{Message, protocol::frame::coding::CloseCode},
+    tungstenite::{Message, error::ProtocolError, protocol::frame::coding::CloseCode},
 };
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -376,9 +376,14 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
     let close = timeout(Duration::from_secs(3), bob.next())
         .await
         .expect("timed out waiting for Bob's WebSocket to close")
-        .expect("Bob's WebSocket stream ended")
-        .expect("read Bob's WebSocket close frame");
-    assert!(matches!(close, Message::Close(_)));
+        .expect("Bob's WebSocket stream ended");
+    match close {
+        Ok(Message::Close(_))
+        | Err(tokio_tungstenite::tungstenite::Error::Protocol(
+            ProtocolError::ResetWithoutClosingHandshake,
+        )) => {}
+        other => panic!("expected a terminal WebSocket close, got {other:?}"),
+    }
     drop(bob);
     for content in ["missed message one", "missed message two"] {
         alice

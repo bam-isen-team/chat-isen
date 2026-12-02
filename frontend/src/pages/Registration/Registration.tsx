@@ -73,25 +73,61 @@ export function Registration() {
     }
 
     return (
-        
-        <div class="registration">
-            <img src={Logo} alt="ChatISEN logo" height="160" width="160" />
-            <h1>Registration Page</h1>
-            <p>Welcome to the registration page! Please fill out the form below to create an account.</p>
-            {errorMessage && <p role="alert">{errorMessage}</p>}
-            {successMessage && <p role="status">{successMessage}</p>}
-            <form onSubmit={handleSubmit}>
-                <label for="username">Username:</label>
-                <input type="text" id="username" name="username" required />
-                <label for="email">Email:</label>
-                <input type="email" id="email" name="email" required />
-                <label for="password">Password:</label>
-                <input type="password" id="password" name="password" required />
-                <button type="submit" disabled={isSubmitting}>
-                    {isSubmitting ? 'Registering...' : 'Register'}
-                </button>
-                <h2>Already Registered? <a href="/">Sign In</a></h2>
-            </form>
+        <div class="registration-page">
+            <img class="registration-logo" src={Logo} alt="ChatISEN logo" height="160" width="160" />
+            <div class="registration-card">
+                <h1 class="registration-card-header">Registration Page</h1>
+                <div class="registration-card-body">
+                    <p class="registration-intro">
+                        Welcome to the registration page! Please fill out the form below to create an account.
+                    </p>
+                    <form class="registration-form" onSubmit={handleSubmit}>
+                        <label class="registration-label" for="registration-username">Username:</label>
+                        <input
+                            class="registration-input"
+                            type="text"
+                            id="registration-username"
+                            name="username"
+                            autoComplete="username"
+                            required
+                        />
+                        <label class="registration-label" for="registration-email">Email:</label>
+                        <input
+                            class="registration-input"
+                            type="email"
+                            id="registration-email"
+                            name="email"
+                            autoComplete="email"
+                            required
+                        />
+                        <label class="registration-label" for="registration-password">Password:</label>
+                        <input
+                            class="registration-input"
+                            type="password"
+                            id="registration-password"
+                            name="password"
+                            autoComplete="new-password"
+                            required
+                        />
+                        {errorMessage && (
+                            <p class="registration-message registration-message--error" role="alert">
+                                {errorMessage}
+                            </p>
+                        )}
+                        {successMessage && (
+                            <p class="registration-message registration-message--success" role="status">
+                                {successMessage}
+                            </p>
+                        )}
+                        <button class="registration-button" type="submit" disabled={isSubmitting}>
+                            {isSubmitting ? 'Registering...' : 'Register'}
+                        </button>
+                        <h2 class="registration-switch">
+                            Already Registered? <a href="/">Sign In</a>
+                        </h2>
+                    </form>
+                </div>
+            </div>
         </div>
     );
 }

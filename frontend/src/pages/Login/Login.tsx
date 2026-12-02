@@ -70,26 +70,42 @@ export function Login() {
 	}
 
 	return (
-		<div class="login">
-			<img src={Logo} alt="ChatISEN logo" height="160" width="160" />
-			<h1>Welcome to Your ISEN Chat App</h1>
-			<form class="loginform" onSubmit={handleSubmit}>
-				<h2>Login</h2>
-				<label for="email">Email:</label>
-				<input type="email" id="email" name="email" autoComplete="email" required />
-				<label for="password">Password:</label>
-				<input
-					type="password"
-					id="password"
-					name="password"
-					autoComplete="current-password"
-					required
-				/>
-				<button type="submit" disabled={isSubmitting}>
-					{isSubmitting ? 'Logging in...' : 'Log In'}
-				</button>
-				{errorMessage && <p role="alert">{errorMessage}</p>}
-				<h3>Not Registered? <a href="/registration">Sign Up</a></h3>
+		<div class="login-page">
+			<img class="login-logo" src={Logo} alt="ChatISEN logo" height="160" width="160" />
+			<h1 class="login-title">Welcome to Your ISEN Chat App</h1>
+			<form class="login-card" onSubmit={handleSubmit}>
+				<h2 class="login-card-header">Login</h2>
+				<div class="login-card-body">
+					<label class="login-label" for="login-email">Email:</label>
+					<input
+						class="login-input"
+						type="email"
+						id="login-email"
+						name="email"
+						autoComplete="email"
+						required
+					/>
+					<label class="login-label" for="login-password">Password:</label>
+					<input
+						class="login-input"
+						type="password"
+						id="login-password"
+						name="password"
+						autoComplete="current-password"
+						required
+					/>
+					{errorMessage && (
+						<p class="login-error" role="alert">
+							{errorMessage}
+						</p>
+					)}
+					<button class="login-button" type="submit" disabled={isSubmitting}>
+						{isSubmitting ? 'Logging in...' : 'Log In'}
+					</button>
+					<h3 class="login-switch">
+						Not Registered? <a href="/registration">Sign Up</a>
+					</h3>
+				</div>
 			</form>
 		</div>
 	);

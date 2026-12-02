@@ -1,0 +1,816 @@
+//! Conversation and message endpoints with membership-based access control.
+
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{
+    auth::identity::AuthIdentity,
+    error::{AppError, ErrorResponse},
+    state::AppState,
+};
+
+const PAGE_SIZE_DEFAULT: i64 = 50;
+const PAGE_SIZE_MAX: i64 = 100;
+const GROUP_NAME_MAX: usize = 100;
+const GROUP_PARTICIPANTS_MAX: usize = 100;
+const MESSAGE_CONTENT_MAX: usize = 4000;
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateDirectRequest {
+    /// The other user in the direct conversation.
+    user_id: Uuid,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateGroupRequest {
+    /// Optional group name.
+    name: Option<String>,
+    /// Initial participants; the creator is added as an admin automatically.
+    participant_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SendMessageRequest {
+    /// Plain-text message content, between 1 and 4000 characters.
+    content: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddParticipantRequest {
+    user_id: Uuid,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RenameGroupRequest {
+    /// New group name; null or an empty string clears the optional name.
+    name: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConversationResponse {
+    id: Uuid,
+    kind: String,
+    name: Option<String>,
+    created_by: Option<Uuid>,
+    created_at: String,
+    updated_at: String,
+    role: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MessageResponse {
+    id: Uuid,
+    conversation_id: Uuid,
+    sender_id: Option<Uuid>,
+    content: String,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MessagesPage {
+    messages: Vec<MessageResponse>,
+    has_more: bool,
+    next_before_created_at: Option<String>,
+    next_before_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HistoryQuery {
+    limit: Option<i64>,
+    before_created_at: Option<String>,
+    before_id: Option<Uuid>,
+}
+
+/// Create a direct conversation, reusing the existing pair when present.
+#[utoipa::path(
+    post,
+    path = "/conversations/direct",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    request_body = CreateDirectRequest,
+    responses(
+        (status = 200, description = "Existing or newly created direct conversation", body = ConversationResponse),
+        (status = 400, description = "Invalid participant", body = ErrorResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn create_direct_conversation(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Json(request): Json<CreateDirectRequest>,
+) -> Result<Json<ConversationResponse>, AppError> {
+    validate_identity(&state, identity).await?;
+    if request.user_id == identity.user_id {
+        return Err(AppError::Validation(
+            "a direct conversation requires another user".into(),
+        ));
+    }
+
+    let mut client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| db_error(err, "starting a direct conversation transaction"))?;
+    let target_exists = transaction
+        .query_opt("SELECT id FROM users WHERE id = $1", &[&request.user_id])
+        .await
+        .map_err(|err| db_error(err, "checking a direct conversation participant"))?
+        .is_some();
+    if !target_exists {
+        return Err(AppError::Validation("participant does not exist".into()));
+    }
+
+    let (low, high) = if identity.user_id < request.user_id {
+        (identity.user_id, request.user_id)
+    } else {
+        (request.user_id, identity.user_id)
+    };
+    let pair_key = format!("{low}:{high}");
+    let inserted = transaction
+        .query_opt(
+            "INSERT INTO conversations (kind, direct_pair_key, created_by) \
+             VALUES ('private', $1, $2) \
+             ON CONFLICT (direct_pair_key) DO NOTHING RETURNING id",
+            &[&pair_key, &identity.user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "creating a direct conversation"))?;
+    let conversation_id = match inserted {
+        Some(row) => row.get("id"),
+        None => transaction
+            .query_one(
+                "SELECT id FROM conversations WHERE direct_pair_key = $1",
+                &[&pair_key],
+            )
+            .await
+            .map_err(|err| db_error(err, "loading an existing direct conversation"))?
+            .get("id"),
+    };
+
+    for participant_id in [low, high] {
+        transaction
+            .execute(
+                "INSERT INTO conversation_participants (conversation_id, user_id) VALUES ($1, $2) \
+                 ON CONFLICT (conversation_id, user_id) DO NOTHING",
+                &[&conversation_id, &participant_id],
+            )
+            .await
+            .map_err(|err| db_error(err, "adding direct conversation participants"))?;
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|err| db_error(err, "committing a direct conversation"))?;
+
+    load_conversation(&state, conversation_id, identity.user_id)
+        .await
+        .map(Json)
+}
+
+/// Create a group conversation and add the creator as its first administrator.
+#[utoipa::path(
+    post,
+    path = "/conversations/groups",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    request_body = CreateGroupRequest,
+    responses(
+        (status = 201, description = "Group conversation created", body = ConversationResponse),
+        (status = 400, description = "Invalid group or participants", body = ErrorResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn create_group_conversation(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Json(request): Json<CreateGroupRequest>,
+) -> Result<(StatusCode, Json<ConversationResponse>), AppError> {
+    validate_identity(&state, identity).await?;
+    let name = normalize_group_name(request.name)?;
+    let mut participants = request.participant_ids;
+    participants.retain(|user_id| *user_id != identity.user_id);
+    participants.sort_unstable();
+    participants.dedup();
+    if participants.is_empty() || participants.len() > GROUP_PARTICIPANTS_MAX {
+        return Err(AppError::Validation(format!(
+            "a group must include 1 to {GROUP_PARTICIPANTS_MAX} other participants"
+        )));
+    }
+
+    let mut client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| db_error(err, "starting a group conversation transaction"))?;
+    for participant_id in &participants {
+        let exists = transaction
+            .query_opt("SELECT id FROM users WHERE id = $1", &[participant_id])
+            .await
+            .map_err(|err| db_error(err, "checking a group participant"))?
+            .is_some();
+        if !exists {
+            return Err(AppError::Validation(
+                "participant list contains an unknown user".into(),
+            ));
+        }
+    }
+    let row = transaction
+        .query_one(
+            "INSERT INTO conversations (kind, name, created_by) \
+             VALUES ('group', $1, $2) RETURNING id",
+            &[&name, &identity.user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "creating a group conversation"))?;
+    let conversation_id: Uuid = row.get("id");
+    transaction
+        .execute(
+            "INSERT INTO conversation_participants (conversation_id, user_id, role) \
+             VALUES ($1, $2, 'admin')",
+            &[&conversation_id, &identity.user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "adding the group creator"))?;
+    for participant_id in participants {
+        transaction
+            .execute(
+                "INSERT INTO conversation_participants (conversation_id, user_id) VALUES ($1, $2)",
+                &[&conversation_id, &participant_id],
+            )
+            .await
+            .map_err(|err| db_error(err, "adding a group participant"))?;
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|err| db_error(err, "committing a group conversation"))?;
+
+    let conversation = load_conversation(&state, conversation_id, identity.user_id).await?;
+    Ok((StatusCode::CREATED, Json(conversation)))
+}
+
+/// List conversations for the authenticated participant only.
+#[utoipa::path(
+    get,
+    path = "/conversations",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    responses((status = 200, description = "The user's conversations", body = [ConversationResponse]))
+)]
+pub(crate) async fn list_conversations(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+) -> Result<Json<Vec<ConversationResponse>>, AppError> {
+    validate_identity(&state, identity).await?;
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let rows = client
+        .query(
+            "SELECT c.id, c.kind::text AS kind, c.name, c.created_by, c.created_at, \
+                    c.updated_at, p.role::text AS role \
+             FROM conversations c JOIN conversation_participants p ON p.conversation_id = c.id \
+             WHERE p.user_id = $1 ORDER BY c.updated_at DESC, c.id DESC",
+            &[&identity.user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "listing conversations"))?;
+    Ok(Json(rows.into_iter().map(conversation_from_row).collect()))
+}
+
+/// Retrieve conversation metadata for a participant only.
+#[utoipa::path(
+    get,
+    path = "/conversations/{conversation_id}",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(("conversation_id" = Uuid, Path, description = "Conversation ID")),
+    responses(
+        (status = 200, description = "Conversation metadata", body = ConversationResponse),
+        (status = 403, description = "Not a conversation participant", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn get_conversation(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path(conversation_id): Path<Uuid>,
+) -> Result<Json<ConversationResponse>, AppError> {
+    validate_identity(&state, identity).await?;
+    load_conversation(&state, conversation_id, identity.user_id)
+        .await
+        .map(Json)
+}
+
+/// Return a deterministic, cursor-paginated message history in chronological order.
+#[utoipa::path(
+    get,
+    path = "/conversations/{conversation_id}/messages",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(
+        ("conversation_id" = Uuid, Path, description = "Conversation ID"),
+        ("limit" = Option<i64>, Query, description = "Page size, 1 to 100; defaults to 50"),
+        ("before_created_at" = Option<String>, Query, description = "RFC 3339 cursor timestamp"),
+        ("before_id" = Option<Uuid>, Query, description = "Message ID paired with the timestamp cursor")
+    ),
+    responses(
+        (status = 200, description = "A page of messages", body = MessagesPage),
+        (status = 400, description = "Invalid pagination cursor", body = ErrorResponse),
+        (status = 403, description = "Not a conversation participant", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn list_messages(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path(conversation_id): Path<Uuid>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<MessagesPage>, AppError> {
+    validate_identity(&state, identity).await?;
+    ensure_participant(&state, conversation_id, identity.user_id).await?;
+    let limit = query.limit.unwrap_or(PAGE_SIZE_DEFAULT);
+    if !(1..=PAGE_SIZE_MAX).contains(&limit) {
+        return Err(AppError::Validation(format!(
+            "limit must be between 1 and {PAGE_SIZE_MAX}"
+        )));
+    }
+    if query.before_created_at.is_some() != query.before_id.is_some() {
+        return Err(AppError::Validation(
+            "before_created_at and before_id must be provided together".into(),
+        ));
+    }
+    let before_created_at: Option<DateTime<Utc>> = query
+        .before_created_at
+        .as_deref()
+        .map(|value| {
+            DateTime::parse_from_rfc3339(value).map(|timestamp| timestamp.with_timezone(&Utc))
+        })
+        .transpose()
+        .map_err(|_| {
+            AppError::Validation("before_created_at must be a valid RFC 3339 timestamp".into())
+        })?;
+    let before_id = query.before_id;
+
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let mut rows = client
+        .query(
+            "SELECT id, conversation_id, sender_id, content, created_at, updated_at \
+             FROM messages \
+             WHERE conversation_id = $1 \
+               AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3)) \
+             ORDER BY created_at DESC, id DESC LIMIT $4",
+            &[
+                &conversation_id,
+                &before_created_at,
+                &before_id,
+                &(limit + 1),
+            ],
+        )
+        .await
+        .map_err(|err| db_error(err, "loading message history"))?;
+    let has_more = rows.len() as i64 > limit;
+    if has_more {
+        rows.pop();
+    }
+    let next_cursor = if has_more {
+        rows.last().map(message_from_row)
+    } else {
+        None
+    };
+    let mut messages: Vec<_> = rows.iter().map(message_from_row).collect();
+    messages.reverse();
+    Ok(Json(MessagesPage {
+        messages,
+        has_more,
+        next_before_created_at: next_cursor
+            .as_ref()
+            .map(|message| message.created_at.clone()),
+        next_before_id: next_cursor.map(|message| message.id),
+    }))
+}
+
+/// Send a message only when the authenticated user belongs to the conversation.
+#[utoipa::path(
+    post,
+    path = "/conversations/{conversation_id}/messages",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(("conversation_id" = Uuid, Path, description = "Conversation ID")),
+    request_body = SendMessageRequest,
+    responses(
+        (status = 201, description = "Message created", body = MessageResponse),
+        (status = 403, description = "Not a conversation participant", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn send_message(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path(conversation_id): Path<Uuid>,
+    Json(request): Json<SendMessageRequest>,
+) -> Result<(StatusCode, Json<MessageResponse>), AppError> {
+    validate_identity(&state, identity).await?;
+    let content = request.content.trim();
+    if content.is_empty() || content.chars().count() > MESSAGE_CONTENT_MAX {
+        return Err(AppError::Validation(format!(
+            "content must contain 1 to {MESSAGE_CONTENT_MAX} characters"
+        )));
+    }
+    let mut client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| db_error(err, "starting message creation"))?;
+    let member = transaction
+        .query_opt(
+            "SELECT user_id FROM conversation_participants \
+             WHERE conversation_id = $1 AND user_id = $2 FOR KEY SHARE",
+            &[&conversation_id, &identity.user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "checking message sender membership"))?;
+    if member.is_none() {
+        return Err(AppError::Forbidden);
+    }
+    let row = transaction
+        .query_one(
+            "INSERT INTO messages (conversation_id, sender_id, content) VALUES ($1, $2, $3) \
+             RETURNING id, conversation_id, sender_id, content, created_at, updated_at",
+            &[&conversation_id, &identity.user_id, &content],
+        )
+        .await
+        .map_err(|err| db_error(err, "creating a message"))?;
+    transaction
+        .execute(
+            "UPDATE conversations SET updated_at = now() WHERE id = $1",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "updating conversation activity"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|err| db_error(err, "committing message creation"))?;
+    Ok((StatusCode::CREATED, Json(message_from_row(&row))))
+}
+
+/// Add a participant to a group conversation; only group admins may do so.
+#[utoipa::path(
+    post,
+    path = "/conversations/{conversation_id}/participants",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(("conversation_id" = Uuid, Path, description = "Conversation ID")),
+    request_body = AddParticipantRequest,
+    responses((status = 204, description = "Participant added"), (status = 403, description = "Admin access required", body = ErrorResponse))
+)]
+pub(crate) async fn add_participant(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path(conversation_id): Path<Uuid>,
+    Json(request): Json<AddParticipantRequest>,
+) -> Result<StatusCode, AppError> {
+    validate_identity(&state, identity).await?;
+    if request.user_id == identity.user_id {
+        return Err(AppError::Validation(
+            "the current participant is already in this conversation".into(),
+        ));
+    }
+    let mut client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| db_error(err, "starting participant addition"))?;
+    require_group_admin_in_transaction(&transaction, conversation_id, identity.user_id).await?;
+    let result = transaction
+        .execute(
+            "INSERT INTO conversation_participants (conversation_id, user_id) \
+             SELECT $1, id FROM users WHERE id = $2 \
+             ON CONFLICT (conversation_id, user_id) DO NOTHING",
+            &[&conversation_id, &request.user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "adding a conversation participant"))?;
+    if result == 0 {
+        let exists = transaction
+            .query_opt("SELECT id FROM users WHERE id = $1", &[&request.user_id])
+            .await
+            .map_err(|err| db_error(err, "checking a participant account"))?
+            .is_some();
+        if !exists {
+            return Err(AppError::Validation("participant does not exist".into()));
+        }
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|err| db_error(err, "committing participant addition"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Remove a group participant; only group admins may do so.
+#[utoipa::path(
+    delete,
+    path = "/conversations/{conversation_id}/participants/{user_id}",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(
+        ("conversation_id" = Uuid, Path, description = "Conversation ID"),
+        ("user_id" = Uuid, Path, description = "Participant user ID")
+    ),
+    responses((status = 204, description = "Participant removed"), (status = 403, description = "Admin access required", body = ErrorResponse))
+)]
+pub(crate) async fn remove_participant(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path((conversation_id, user_id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, AppError> {
+    validate_identity(&state, identity).await?;
+    let mut client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| db_error(err, "starting participant removal"))?;
+    require_group_admin_in_transaction(&transaction, conversation_id, identity.user_id).await?;
+    let target = transaction
+        .query_opt(
+            "SELECT role::text AS role FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE",
+            &[&conversation_id, &user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "loading the participant to remove"))?;
+    if target.is_none() {
+        return Err(AppError::Forbidden);
+    }
+    if target
+        .as_ref()
+        .is_some_and(|row| row.get::<_, String>("role") == "admin")
+    {
+        let admins: i64 = transaction
+            .query_one(
+                "SELECT count(*) FROM conversation_participants WHERE conversation_id = $1 AND role = 'admin'",
+                &[&conversation_id],
+            )
+            .await
+            .map_err(|err| db_error(err, "checking group administrators"))?
+            .get(0);
+        if admins <= 1 {
+            return Err(AppError::Validation(
+                "a group must retain at least one administrator".into(),
+            ));
+        }
+    }
+    transaction
+        .execute(
+            "DELETE FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2",
+            &[&conversation_id, &user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "removing a conversation participant"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|err| db_error(err, "committing participant removal"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Rename or clear a group name; only group admins may do so.
+#[utoipa::path(
+    patch,
+    path = "/conversations/{conversation_id}",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(("conversation_id" = Uuid, Path, description = "Conversation ID")),
+    request_body = RenameGroupRequest,
+    responses((status = 204, description = "Group name updated"), (status = 403, description = "Admin access required", body = ErrorResponse))
+)]
+pub(crate) async fn rename_group(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path(conversation_id): Path<Uuid>,
+    Json(request): Json<RenameGroupRequest>,
+) -> Result<StatusCode, AppError> {
+    validate_identity(&state, identity).await?;
+    let name = normalize_group_name(request.name)?;
+    let mut client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| db_error(err, "starting group rename"))?;
+    require_group_admin_in_transaction(&transaction, conversation_id, identity.user_id).await?;
+    transaction
+        .execute(
+            "UPDATE conversations SET name = $1, updated_at = now() \
+             WHERE id = $2 AND kind = 'group'",
+            &[&name, &conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "renaming a group conversation"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|err| db_error(err, "committing group rename"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn validate_identity(state: &AppState, identity: AuthIdentity) -> Result<(), AppError> {
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let row = client
+        .query_opt(
+            "SELECT token_version FROM users WHERE id = $1",
+            &[&identity.user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "checking the authenticated account"))?
+        .ok_or(AppError::Unauthenticated)?;
+    let current_version: i32 = row.get("token_version");
+    if i64::from(current_version) != identity.token_version {
+        return Err(AppError::Unauthenticated);
+    }
+    Ok(())
+}
+
+async fn ensure_participant(
+    state: &AppState,
+    conversation_id: Uuid,
+    user_id: Uuid,
+) -> Result<String, AppError> {
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    client
+        .query_opt(
+            "SELECT role::text AS role FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2",
+            &[&conversation_id, &user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "checking conversation membership"))?
+        .map(|row| row.get("role"))
+        .ok_or(AppError::Forbidden)
+}
+
+async fn require_group_admin_in_transaction(
+    transaction: &tokio_postgres::Transaction<'_>,
+    conversation_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), AppError> {
+    let conversation = transaction
+        .query_opt(
+            "SELECT kind::text AS kind FROM conversations WHERE id = $1 FOR UPDATE",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "locking a group conversation"))?
+        .ok_or(AppError::Forbidden)?;
+    let kind: String = conversation.get("kind");
+    let role = transaction
+        .query_opt(
+            "SELECT role::text AS role FROM conversation_participants \
+             WHERE conversation_id = $1 AND user_id = $2",
+            &[&conversation_id, &user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "checking group administrator membership"))?
+        .map(|row| row.get::<_, String>("role"))
+        .ok_or(AppError::Forbidden)?;
+    if kind != "group" || role != "admin" {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
+async fn load_conversation(
+    state: &AppState,
+    conversation_id: Uuid,
+    user_id: Uuid,
+) -> Result<ConversationResponse, AppError> {
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let row = client
+        .query_opt(
+            "SELECT c.id, c.kind::text AS kind, c.name, c.created_by, c.created_at, \
+                    c.updated_at, p.role::text AS role \
+             FROM conversations c JOIN conversation_participants p ON p.conversation_id = c.id \
+             WHERE c.id = $1 AND p.user_id = $2",
+            &[&conversation_id, &user_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "loading a conversation"))?
+        .ok_or(AppError::Forbidden)?;
+    Ok(conversation_from_row(row))
+}
+
+fn conversation_from_row(row: tokio_postgres::Row) -> ConversationResponse {
+    let created_at: DateTime<Utc> = row.get("created_at");
+    let updated_at: DateTime<Utc> = row.get("updated_at");
+    ConversationResponse {
+        id: row.get("id"),
+        kind: row.get("kind"),
+        name: row.get("name"),
+        created_by: row.get("created_by"),
+        created_at: created_at.to_rfc3339(),
+        updated_at: updated_at.to_rfc3339(),
+        role: row.get("role"),
+    }
+}
+
+fn message_from_row(row: &tokio_postgres::Row) -> MessageResponse {
+    let created_at: DateTime<Utc> = row.get("created_at");
+    let updated_at: DateTime<Utc> = row.get("updated_at");
+    MessageResponse {
+        id: row.get("id"),
+        conversation_id: row.get("conversation_id"),
+        sender_id: row.get("sender_id"),
+        content: row.get("content"),
+        created_at: created_at.to_rfc3339(),
+        updated_at: updated_at.to_rfc3339(),
+    }
+}
+
+fn normalize_group_name(name: Option<String>) -> Result<Option<String>, AppError> {
+    let name = name
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if name
+        .as_ref()
+        .is_some_and(|value| value.chars().count() > GROUP_NAME_MAX)
+    {
+        return Err(AppError::Validation(format!(
+            "group name must be at most {GROUP_NAME_MAX} characters"
+        )));
+    }
+    Ok(name)
+}
+
+fn db_error(error: impl std::fmt::Display, action: &str) -> AppError {
+    tracing::error!(cause = %error, action, "messaging database operation failed");
+    AppError::Internal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GROUP_NAME_MAX, normalize_group_name};
+
+    #[test]
+    fn group_name_is_optional_and_trimmed() {
+        assert_eq!(normalize_group_name(None).unwrap(), None);
+        assert_eq!(
+            normalize_group_name(Some("  team  ".into()))
+                .unwrap()
+                .as_deref(),
+            Some("team")
+        );
+        assert_eq!(normalize_group_name(Some("   ".into())).unwrap(), None);
+    }
+
+    #[test]
+    fn group_name_obeys_the_schema_limit() {
+        assert!(normalize_group_name(Some("x".repeat(GROUP_NAME_MAX))).is_ok());
+        assert!(normalize_group_name(Some("x".repeat(GROUP_NAME_MAX + 1))).is_err());
+    }
+}

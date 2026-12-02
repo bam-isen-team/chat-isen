@@ -27,6 +27,10 @@ auth milestones), apply them by hand against the running database
     docker compose exec -T db psql -U chatisen -d chatisen \
       < db/migrations/NNN_name.up.sql
 
+Apply each new migration exactly once, in numeric order. For example, an
+existing database that has migration `001_schema` must also receive
+`002_messaging_model.up.sql` before the backend uses the Issue #11 schema.
+
 ## Reverting a migration
 
     docker compose exec -T db psql -U chatisen -d chatisen \

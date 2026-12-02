@@ -19,7 +19,7 @@ use crate::state::AppState;
     info(
         title = "Chat Isen API",
         version = "0.1.0",
-        description = "HTTP API for Chat Isen authentication and health checks."
+        description = "HTTP API for authentication, conversations, and message history."
     ),
     paths(
         health,
@@ -27,7 +27,16 @@ use crate::state::AppState;
         crate::auth::handlers::login,
         crate::auth::handlers::refresh,
         crate::auth::handlers::logout,
-        crate::auth::handlers::me
+        crate::auth::handlers::me,
+        crate::messaging::create_direct_conversation,
+        crate::messaging::create_group_conversation,
+        crate::messaging::list_conversations,
+        crate::messaging::get_conversation,
+        crate::messaging::list_messages,
+        crate::messaging::send_message,
+        crate::messaging::add_participant,
+        crate::messaging::remove_participant,
+        crate::messaging::rename_group
     ),
     components(
         schemas(
@@ -35,7 +44,15 @@ use crate::state::AppState;
             crate::auth::handlers::LoginRequest,
             crate::auth::handlers::AuthResponse,
             crate::auth::handlers::UserResponse,
-            crate::error::ErrorResponse
+            crate::error::ErrorResponse,
+            crate::messaging::CreateDirectRequest,
+            crate::messaging::CreateGroupRequest,
+            crate::messaging::ConversationResponse,
+            crate::messaging::MessageResponse,
+            crate::messaging::SendMessageRequest,
+            crate::messaging::AddParticipantRequest,
+            crate::messaging::RenameGroupRequest,
+            crate::messaging::MessagesPage
         )
     ),
     modifiers(&BearerAuth)
@@ -77,22 +94,46 @@ pub fn build_router(state: AppState) -> Router {
 
     let current_user_route = Router::new().route("/auth/me", get(crate::auth::handlers::me));
     let logout_route = Router::new().route("/auth/logout", post(crate::auth::handlers::logout));
+    let messaging_routes = Router::new()
+        .route(
+            "/conversations/direct",
+            post(crate::messaging::create_direct_conversation),
+        )
+        .route(
+            "/conversations/groups",
+            post(crate::messaging::create_group_conversation),
+        )
+        .route("/conversations", get(crate::messaging::list_conversations))
+        .route(
+            "/conversations/{conversation_id}/messages",
+            get(crate::messaging::list_messages).post(crate::messaging::send_message),
+        )
+        .route(
+            "/conversations/{conversation_id}/participants",
+            post(crate::messaging::add_participant),
+        )
+        .route(
+            "/conversations/{conversation_id}/participants/{user_id}",
+            axum::routing::delete(crate::messaging::remove_participant),
+        )
+        .route(
+            "/conversations/{conversation_id}",
+            get(crate::messaging::get_conversation).patch(crate::messaging::rename_group),
+        );
 
     Router::new()
         .route("/health", get(health))
         .merge(limited_auth_routes)
         .merge(current_user_route)
         .merge(logout_route)
-        .merge(
-            SwaggerUi::new("/docs")
-                .url("/api-docs/openapi.json", ApiDoc::openapi()),
-        )
+        .merge(messaging_routes)
+        .merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .with_state(state)
         .layer(
             CorsLayer::new()
                 .allow_origin(HeaderValue::from_static("http://localhost:5173"))
-                .allow_methods([Method::POST])
-                .allow_headers([header::CONTENT_TYPE]),
+                .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+                .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]),
         )
 }
 

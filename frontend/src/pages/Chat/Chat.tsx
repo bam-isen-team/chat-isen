@@ -1,7 +1,7 @@
 import type { TargetedSubmitEvent } from 'preact';
 import { useState } from 'preact/hooks';
 import './Chat.css';
-import Logo from '../../assets/chat-isen-logo.png';
+import { Header } from '../../components/Header';
 
 interface Message {
 	id: number;
@@ -77,10 +77,7 @@ export function Chat() {
 
 	return (
 		<div class="chat">
-			<header class="chat-header">
-				<img src={Logo} alt="ChatISEN logo" height="50" width="50" />
-				<span class="chat-header-title">ChatISEN</span>
-			</header>
+			<Header />
 
 			<div class="chat-body">
 				<aside class="chat-sidebar">

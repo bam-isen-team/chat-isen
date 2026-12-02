@@ -18,22 +18,7 @@
 	color: var(--color-blue-dark);
 }
 
-/* --- En-tête ------------------------------------------------------------- */
-
-.chat-header {
-	display: flex;
-	align-items: center;
-	gap: 15px;
-	padding: 10px 20px;
-	background-color: var(--color-blue-dark);
-	border-bottom: 4px solid var(--color-red);
-}
-
-.chat-header-title {
-	color: var(--color-white);
-	font-size: 30px;
-	font-weight: bold;
-}
+/* L'en-tête est la barre flottante du composant Header (src/components/Header.css). */
 
 /* --- Zone principale (liste + conversation) ------------------------------ */
 

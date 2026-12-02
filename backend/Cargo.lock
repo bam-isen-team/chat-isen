@@ -140,6 +140,7 @@ dependencies = [
  "chrono",
  "deadpool-postgres",
  "dotenvy",
+ "futures-util",
  "http-body-util",
  "jsonwebtoken",
  "rand",

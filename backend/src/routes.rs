@@ -19,7 +19,7 @@ use crate::state::AppState;
     info(
         title = "Chat Isen API",
         version = "0.1.0",
-        description = "HTTP API for authentication, conversations, and message history."
+        description = "HTTP API and WebSocket gateway for authentication, conversations, and real-time messaging."
     ),
     paths(
         health,
@@ -36,7 +36,8 @@ use crate::state::AppState;
         crate::messaging::send_message,
         crate::messaging::add_participant,
         crate::messaging::remove_participant,
-        crate::messaging::rename_group
+        crate::messaging::rename_group,
+        crate::websocket::create_ws_ticket
     ),
     components(
         schemas(
@@ -52,7 +53,8 @@ use crate::state::AppState;
             crate::messaging::SendMessageRequest,
             crate::messaging::AddParticipantRequest,
             crate::messaging::RenameGroupRequest,
-            crate::messaging::MessagesPage
+            crate::messaging::MessagesPage,
+            crate::websocket::WsTicketResponse
         )
     ),
     modifiers(&BearerAuth)
@@ -97,7 +99,9 @@ pub fn build_router(state: AppState) -> Router {
             limit_auth_requests,
         ));
 
-    let current_user_route = Router::new().route("/auth/me", get(crate::auth::handlers::me));
+    let current_user_route = Router::new()
+        .route("/auth/me", get(crate::auth::handlers::me))
+        .route("/auth/ws-ticket", post(crate::websocket::create_ws_ticket));
     let logout_route = Router::new().route("/auth/logout", post(crate::auth::handlers::logout));
     // Keep messaging endpoints together; each handler owns its membership and
     // role checks so those policies stay close to the database operations.
@@ -130,6 +134,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/ws", get(crate::websocket::websocket_upgrade))
         .merge(limited_auth_routes)
         .merge(current_user_route)
         .merge(logout_route)

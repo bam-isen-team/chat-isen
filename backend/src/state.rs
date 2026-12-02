@@ -1,6 +1,7 @@
 //! Shared resources made available to Axum request handlers.
 
 use crate::config::Config;
+use crate::websocket::WsTicketStore;
 
 /// Cloneable application state containing the database pool and runtime configuration.
 #[derive(Clone)]
@@ -9,11 +10,17 @@ pub struct AppState {
     pub(crate) pool: deadpool_postgres::Pool,
     /// Immutable settings shared across the application.
     pub(crate) config: std::sync::Arc<Config>,
+    /// Short-lived one-use tickets used to authenticate WebSocket connections.
+    pub(crate) ws_tickets: std::sync::Arc<WsTicketStore>,
 }
 
 impl AppState {
     /// Create request state from a connection pool and shared configuration.
     pub fn new(pool: deadpool_postgres::Pool, config: std::sync::Arc<Config>) -> Self {
-        Self { pool, config }
+        Self {
+            pool,
+            config,
+            ws_tickets: std::sync::Arc::new(WsTicketStore::default()),
+        }
     }
 }

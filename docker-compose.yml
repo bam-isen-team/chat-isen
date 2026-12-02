@@ -3,20 +3,48 @@
 # Each application service lives in its own folder with its own Dockerfile:
 #
 #   - db/       : PostgreSQL — schema created by init.sql on first boot
-#   - backend/  : Rust/Axum API (to come)
+#   - backend/  : Rust/Axum API
 #   - frontend/ : Preact SPA   (to come)
 #
 # Database credentials come from the .env file at the repository root
 # (see .env.example).
 
 services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: chat-isen-backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-chatisen}:${POSTGRES_PASSWORD:-local_dev_password}@db:5432/${POSTGRES_DB:-chatisen}
+      JWT_SECRET: ${JWT_SECRET:-Y2hhdC1pc2VuLWxvY2FsLWRldmVsb3BtZW50LXNlY3JldA==}
+      BACKEND_BIND_ADDR: ${BACKEND_BIND_ADDR:-0.0.0.0:3000}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${BACKEND_PORT:-3000}:3000"
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/Cargo.toml:/app/Cargo.toml:ro
+      - ./backend/Cargo.lock:/app/Cargo.lock:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:3000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 60s
+
   db:
     build: ./db
     container_name: chat-isen-db
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-chatisen}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_dev_password}
       POSTGRES_DB: ${POSTGRES_DB:-chatisen}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"

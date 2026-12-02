@@ -27,9 +27,70 @@ over the authenticated HTTP API instead.
    `error` frame with code `unauthorized`, followed by WebSocket close code
    `4401`. The client must send the first frame within 10 seconds.
 
-## Transport behavior
+## Conversation rooms
 
-The gateway answers WebSocket ping frames with pong frames. A client should
-discard its current connection after a close and obtain a fresh ticket before
-reconnecting. Application events, conversation room subscriptions, receipts,
-and message catch-up are specified alongside their implementation.
+After authentication, the server restores every conversation room the user is
+currently authorized to join and sends:
+
+```json
+{ "type": "conversations:subscribed", "conversation_ids": ["<uuid>"] }
+```
+
+Clients can join another room while connected with:
+
+```json
+{ "type": "conversation:subscribe", "conversation_id": "<uuid>" }
+```
+
+The server checks current membership before confirming the subscription:
+
+```json
+{ "type": "conversation:subscribed", "conversation_id": "<uuid>" }
+```
+
+## Message events
+
+REST and WebSocket message creation use the same messaging use case. It
+validates membership, commits the message and conversation activity together,
+then publishes a `MessageCreated` event. The WebSocket gateway sends it only to
+connected users who are both subscribed to that conversation and were
+participants when the message was committed.
+
+Send a message with:
+
+```json
+{
+  "type": "message:send",
+  "conversation_id": "<uuid>",
+  "content": "Hello"
+}
+```
+
+The server broadcasts the persisted representation:
+
+```json
+{
+  "type": "message:new",
+  "message": {
+    "id": "<uuid>",
+    "conversation_id": "<uuid>",
+    "sender_id": "<uuid>",
+    "content": "Hello",
+    "created_at": "<RFC-3339 timestamp>",
+    "updated_at": "<RFC-3339 timestamp>"
+  }
+}
+```
+
+## Errors and keepalive
+
+Application errors use a stable frame, for example
+`{"type":"error","code":"forbidden"}`. Current codes include
+`invalid_event`, `invalid_request`, `unauthorized`, `forbidden`, `conflict`,
+`internal_error`, and `resync_required` (the connection fell behind the
+in-memory event buffer and needs a history refresh).
+
+The gateway sends a ping every 15 seconds and closes the socket if it receives
+no pong for 30 seconds. Clients should obtain a fresh ticket and reconnect
+after a close; room subscriptions are restored from current membership. The
+in-process event buffer is bounded and scoped to one backend instance.

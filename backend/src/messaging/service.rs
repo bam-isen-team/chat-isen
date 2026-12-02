@@ -1,0 +1,89 @@
+//! Messaging business operations shared by HTTP and WebSocket entry points.
+
+use uuid::Uuid;
+
+use crate::{auth::identity::AuthIdentity, error::AppError, state::AppState};
+
+use super::{
+    events::MessageCreatedEvent,
+    handlers::{MESSAGE_CONTENT_MAX, db_error, ensure_participant, validate_identity},
+    repository,
+};
+
+/// Validate, persist, and publish a message created by an authenticated user.
+///
+/// Both REST and WebSocket clients call this use case, so message validation,
+/// membership checks, persistence, and event publication remain consistent.
+/// The event is published only after the database transaction commits.
+///
+/// # Errors
+/// Returns `400` for blank or overlong content, `401` for an invalid or stale
+/// access token, `403` for a non-participant, and `500` for database failures.
+pub(crate) async fn send_message(
+    state: &AppState,
+    identity: AuthIdentity,
+    conversation_id: Uuid,
+    content: &str,
+) -> Result<MessageCreatedEvent, AppError> {
+    validate_identity(state, identity).await?;
+    let content = content.trim();
+    if content.is_empty() || content.chars().count() > MESSAGE_CONTENT_MAX {
+        return Err(AppError::Validation(format!(
+            "content must contain 1 to {MESSAGE_CONTENT_MAX} characters"
+        )));
+    }
+
+    let (message, recipient_ids) =
+        repository::persist_message(state, identity.user_id, conversation_id, content).await?;
+    let event = MessageCreatedEvent {
+        conversation_id,
+        message,
+        recipient_ids,
+    };
+    let _has_active_subscribers = state.message_events.publish(event.clone());
+    Ok(event)
+}
+
+/// Load all conversation rooms the authenticated user may join.
+///
+/// WebSocket reconnects use this result to restore authorized subscriptions.
+///
+/// # Errors
+/// Returns `401` for an invalid or stale access token and `500` for database
+/// failures.
+pub(crate) async fn list_user_conversation_ids(
+    state: &AppState,
+    identity: AuthIdentity,
+) -> Result<Vec<Uuid>, AppError> {
+    validate_identity(state, identity).await?;
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| db_error(error, "checking out a database connection"))?;
+    let rows = client
+        .query(
+            "SELECT conversation_id FROM conversation_participants \
+             WHERE user_id = $1 ORDER BY conversation_id",
+            &[&identity.user_id],
+        )
+        .await
+        .map_err(|error| db_error(error, "loading the user's conversation rooms"))?;
+    Ok(rows.iter().map(|row| row.get("conversation_id")).collect())
+}
+
+/// Confirm that the authenticated user may subscribe to one conversation.
+///
+/// # Errors
+/// Returns `401` for an invalid or stale access token, `403` when the user is
+/// not a participant, and `500` for database failures.
+pub(crate) async fn subscribe_to_conversation(
+    state: &AppState,
+    identity: AuthIdentity,
+    conversation_id: Uuid,
+) -> Result<(), AppError> {
+    validate_identity(state, identity).await?;
+    ensure_participant(state, conversation_id, identity.user_id)
+        .await
+        .map(|_| ())
+}

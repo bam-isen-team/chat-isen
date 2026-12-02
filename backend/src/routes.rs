@@ -28,15 +28,15 @@ use crate::state::AppState;
         crate::auth::handlers::refresh,
         crate::auth::handlers::logout,
         crate::auth::handlers::me,
-        crate::messaging::create_direct_conversation,
-        crate::messaging::create_group_conversation,
-        crate::messaging::list_conversations,
-        crate::messaging::get_conversation,
-        crate::messaging::list_messages,
-        crate::messaging::send_message,
-        crate::messaging::add_participant,
-        crate::messaging::remove_participant,
-        crate::messaging::rename_group,
+        crate::messaging::handlers::create_direct_conversation,
+        crate::messaging::handlers::create_group_conversation,
+        crate::messaging::handlers::list_conversations,
+        crate::messaging::handlers::get_conversation,
+        crate::messaging::handlers::list_messages,
+        crate::messaging::handlers::send_message,
+        crate::messaging::handlers::add_participant,
+        crate::messaging::handlers::remove_participant,
+        crate::messaging::handlers::rename_group,
         crate::websocket::create_ws_ticket
     ),
     components(
@@ -46,14 +46,14 @@ use crate::state::AppState;
             crate::auth::handlers::AuthResponse,
             crate::auth::handlers::UserResponse,
             crate::error::ErrorResponse,
-            crate::messaging::CreateDirectRequest,
-            crate::messaging::CreateGroupRequest,
-            crate::messaging::ConversationResponse,
-            crate::messaging::MessageResponse,
-            crate::messaging::SendMessageRequest,
-            crate::messaging::AddParticipantRequest,
-            crate::messaging::RenameGroupRequest,
-            crate::messaging::MessagesPage,
+            crate::messaging::handlers::CreateDirectRequest,
+            crate::messaging::handlers::CreateGroupRequest,
+            crate::messaging::handlers::ConversationResponse,
+            crate::messaging::handlers::MessageResponse,
+            crate::messaging::handlers::SendMessageRequest,
+            crate::messaging::handlers::AddParticipantRequest,
+            crate::messaging::handlers::RenameGroupRequest,
+            crate::messaging::handlers::MessagesPage,
             crate::websocket::WsTicketResponse
         )
     ),
@@ -108,28 +108,33 @@ pub fn build_router(state: AppState) -> Router {
     let messaging_routes = Router::new()
         .route(
             "/conversations/direct",
-            post(crate::messaging::create_direct_conversation),
+            post(crate::messaging::handlers::create_direct_conversation),
         )
         .route(
             "/conversations/groups",
-            post(crate::messaging::create_group_conversation),
+            post(crate::messaging::handlers::create_group_conversation),
         )
-        .route("/conversations", get(crate::messaging::list_conversations))
+        .route(
+            "/conversations",
+            get(crate::messaging::handlers::list_conversations),
+        )
         .route(
             "/conversations/{conversation_id}/messages",
-            get(crate::messaging::list_messages).post(crate::messaging::send_message),
+            get(crate::messaging::handlers::list_messages)
+                .post(crate::messaging::handlers::send_message),
         )
         .route(
             "/conversations/{conversation_id}/participants",
-            post(crate::messaging::add_participant),
+            post(crate::messaging::handlers::add_participant),
         )
         .route(
             "/conversations/{conversation_id}/participants/{user_id}",
-            axum::routing::delete(crate::messaging::remove_participant),
+            axum::routing::delete(crate::messaging::handlers::remove_participant),
         )
         .route(
             "/conversations/{conversation_id}",
-            get(crate::messaging::get_conversation).patch(crate::messaging::rename_group),
+            get(crate::messaging::handlers::get_conversation)
+                .patch(crate::messaging::handlers::rename_group),
         );
 
     Router::new()

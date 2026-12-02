@@ -6,6 +6,8 @@
 //! role. Database writes that span multiple rows use transactions so a
 //! conversation cannot be left half-created or without an administrator.
 
+use super::service;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -31,7 +33,7 @@ const GROUP_NAME_MAX: usize = 100;
 /// Maximum number of initial, non-creator group participants.
 const GROUP_PARTICIPANTS_MAX: usize = 100;
 /// Maximum number of characters accepted in a message body.
-const MESSAGE_CONTENT_MAX: usize = 4000;
+pub(super) const MESSAGE_CONTENT_MAX: usize = 4000;
 
 /// JSON body for creating or retrieving a direct conversation.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -90,7 +92,7 @@ pub struct ConversationResponse {
 }
 
 /// One message in a history page or send response.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct MessageResponse {
     /// Stable message UUID.
     id: Uuid,
@@ -521,53 +523,8 @@ pub(crate) async fn send_message(
     Path(conversation_id): Path<Uuid>,
     Json(request): Json<SendMessageRequest>,
 ) -> Result<(StatusCode, Json<MessageResponse>), AppError> {
-    validate_identity(&state, identity).await?;
-    let content = request.content.trim();
-    if content.is_empty() || content.chars().count() > MESSAGE_CONTENT_MAX {
-        return Err(AppError::Validation(format!(
-            "content must contain 1 to {MESSAGE_CONTENT_MAX} characters"
-        )));
-    }
-    let mut client = state
-        .pool
-        .get()
-        .await
-        .map_err(|err| db_error(err, "checking out a database connection"))?;
-    let transaction = client
-        .transaction()
-        .await
-        .map_err(|err| db_error(err, "starting message creation"))?;
-    let member = transaction
-        .query_opt(
-            "SELECT user_id FROM conversation_participants \
-             WHERE conversation_id = $1 AND user_id = $2 FOR KEY SHARE",
-            &[&conversation_id, &identity.user_id],
-        )
-        .await
-        .map_err(|err| db_error(err, "checking message sender membership"))?;
-    if member.is_none() {
-        return Err(AppError::Forbidden);
-    }
-    let row = transaction
-        .query_one(
-            "INSERT INTO messages (conversation_id, sender_id, content) VALUES ($1, $2, $3) \
-             RETURNING id, conversation_id, sender_id, content, created_at, updated_at",
-            &[&conversation_id, &identity.user_id, &content],
-        )
-        .await
-        .map_err(|err| db_error(err, "creating a message"))?;
-    transaction
-        .execute(
-            "UPDATE conversations SET updated_at = now() WHERE id = $1",
-            &[&conversation_id],
-        )
-        .await
-        .map_err(|err| db_error(err, "updating conversation activity"))?;
-    transaction
-        .commit()
-        .await
-        .map_err(|err| db_error(err, "committing message creation"))?;
-    Ok((StatusCode::CREATED, Json(message_from_row(&row))))
+    let event = service::send_message(&state, identity, conversation_id, &request.content).await?;
+    Ok((StatusCode::CREATED, Json(event.message)))
 }
 
 /// Add an existing user to a group; only group admins may do so.
@@ -769,7 +726,10 @@ pub(crate) async fn rename_group(
 ///
 /// JWT signature verification happens in [`AuthIdentity`]'s extractor. This
 /// database lookup adds the current-account check required for messaging.
-async fn validate_identity(state: &AppState, identity: AuthIdentity) -> Result<(), AppError> {
+pub(super) async fn validate_identity(
+    state: &AppState,
+    identity: AuthIdentity,
+) -> Result<(), AppError> {
     let client = state
         .pool
         .get()
@@ -791,7 +751,7 @@ async fn validate_identity(state: &AppState, identity: AuthIdentity) -> Result<(
 }
 
 /// Return the user's role in a conversation or hide the conversation with 403.
-async fn ensure_participant(
+pub(super) async fn ensure_participant(
     state: &AppState,
     conversation_id: Uuid,
     user_id: Uuid,
@@ -887,7 +847,7 @@ fn conversation_from_row(row: tokio_postgres::Row) -> ConversationResponse {
 }
 
 /// Convert a PostgreSQL message row into the public JSON response shape.
-fn message_from_row(row: &tokio_postgres::Row) -> MessageResponse {
+pub(super) fn message_from_row(row: &tokio_postgres::Row) -> MessageResponse {
     let created_at: DateTime<Utc> = row.get("created_at");
     let updated_at: DateTime<Utc> = row.get("updated_at");
     MessageResponse {
@@ -917,7 +877,7 @@ fn normalize_group_name(name: Option<String>) -> Result<Option<String>, AppError
 }
 
 /// Log the internal database cause and return a generic API error to the client.
-fn db_error(error: impl std::fmt::Display, action: &str) -> AppError {
+pub(super) fn db_error(error: impl std::fmt::Display, action: &str) -> AppError {
     tracing::error!(cause = %error, action, "messaging database operation failed");
     AppError::Internal
 }

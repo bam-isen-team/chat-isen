@@ -6,6 +6,7 @@
 
 use std::{
     collections::HashMap,
+    collections::HashSet,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -19,7 +20,6 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use futures_util::SinkExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
@@ -28,6 +28,7 @@ use uuid::Uuid;
 use crate::{
     auth::identity::AuthIdentity,
     error::{AppError, ErrorResponse},
+    messaging::{handlers::MessageResponse, service},
     state::AppState,
 };
 
@@ -37,6 +38,10 @@ const WS_TICKET_TTL: Duration = Duration::from_secs(30);
 const WS_AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Custom close code for failed authentication after the WebSocket upgrade.
 const WS_UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
+/// Interval between server ping frames used to detect stale connections.
+const WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+/// Maximum time to wait for a pong before dropping a stale connection.
+const WS_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Identity associated with an issued WebSocket ticket.
 #[derive(Clone, Copy)]
@@ -138,6 +143,56 @@ struct WsAuthenticationErrorFrame {
     code: &'static str,
 }
 
+/// Application command accepted from an authenticated WebSocket client.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+enum WsClientFrame {
+    /// Persist a new message and publish it to the conversation participants.
+    #[serde(rename = "message:send")]
+    SendMessage {
+        /// Target conversation UUID.
+        conversation_id: Uuid,
+        /// Plain-text message content.
+        content: String,
+    },
+    /// Join another conversation after checking current membership.
+    #[serde(rename = "conversation:subscribe")]
+    Subscribe {
+        /// Conversation UUID to subscribe to.
+        conversation_id: Uuid,
+    },
+}
+
+/// Application event sent to an authenticated WebSocket client.
+#[derive(Debug, Serialize)]
+#[serde(tag = "type")]
+enum WsServerFrame {
+    /// Message committed to a conversation the client is subscribed to.
+    #[serde(rename = "message:new")]
+    MessageNew {
+        /// Newly created message details.
+        message: MessageResponse,
+    },
+    /// Conversation room subscriptions restored or extended for this socket.
+    #[serde(rename = "conversations:subscribed")]
+    ConversationsSubscribed {
+        /// Conversation UUIDs the user is currently authorized to join.
+        conversation_ids: Vec<Uuid>,
+    },
+    /// Confirmation that a requested conversation room was joined.
+    #[serde(rename = "conversation:subscribed")]
+    ConversationSubscribed {
+        /// Conversation UUID that was joined.
+        conversation_id: Uuid,
+    },
+    /// Stable error code that does not reveal internal database details.
+    #[serde(rename = "error")]
+    Error {
+        /// Error category suitable for client handling.
+        code: &'static str,
+    },
+}
+
 /// Issue a single-use ticket for a WebSocket connection.
 ///
 /// The access token is verified by [`AuthIdentity`], and the current database
@@ -211,39 +266,232 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         return;
     }
 
-    let identity = match state.ws_tickets.consume(&frame.ticket) {
+    let ticket_identity = match state.ws_tickets.consume(&frame.ticket) {
         Ok(Some(identity)) => identity,
         Ok(None) | Err(()) => {
             close_unauthorized(&mut socket).await;
             return;
         }
     };
-    if validate_ticket_identity(&state, identity).await.is_err() {
+    if validate_ticket_identity(&state, ticket_identity)
+        .await
+        .is_err()
+    {
         close_unauthorized(&mut socket).await;
         return;
     }
 
-    let ready = serde_json::to_string(&WsReadyFrame {
-        frame_type: "connection:ready",
-    })
-    .expect("WebSocket ready frame is serializable");
-    if socket.send(Message::Text(ready.into())).await.is_err() {
+    let identity = AuthIdentity {
+        user_id: ticket_identity.user_id,
+        token_version: ticket_identity.token_version,
+    };
+    run_authenticated_socket(socket, state, identity).await;
+}
+
+/// Restore authorized conversation rooms and process client commands and events.
+async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identity: AuthIdentity) {
+    // Subscribe before loading room state so messages committed during setup
+    // are buffered and can be delivered after the initial confirmation.
+    let mut message_events = state.message_events.subscribe();
+    let conversation_ids = match service::list_user_conversation_ids(&state, identity).await {
+        Ok(conversation_ids) => conversation_ids,
+        Err(AppError::Internal) => {
+            close_internal_error(&mut socket).await;
+            return;
+        }
+        Err(_) => {
+            close_unauthorized(&mut socket).await;
+            return;
+        }
+    };
+    let mut subscribed_conversations: HashSet<_> = conversation_ids.iter().copied().collect();
+    if send_server_frame(
+        &mut socket,
+        &WsReadyFrame {
+            frame_type: "connection:ready",
+        },
+    )
+    .await
+    .is_err()
+    {
+        return;
+    }
+    if send_server_frame(
+        &mut socket,
+        &WsServerFrame::ConversationsSubscribed { conversation_ids },
+    )
+    .await
+    .is_err()
+    {
         return;
     }
 
-    // Keep the connection open and answer control pings. Conversation rooms
-    // and application events are added in the following implementation step.
-    while let Some(Ok(message)) = socket.recv().await {
-        match message {
-            Message::Ping(payload) => {
-                if socket.send(Message::Pong(payload)).await.is_err() {
-                    break;
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + WS_HEARTBEAT_INTERVAL,
+        WS_HEARTBEAT_INTERVAL,
+    );
+    let mut last_ping_sent: Option<tokio::time::Instant> = None;
+
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        handle_client_frame(
+                            &mut socket,
+                            &state,
+                            identity,
+                            &mut subscribed_conversations,
+                            &text,
+                        ).await;
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) => last_ping_sent = None,
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Binary(_))) => {
+                        if send_server_frame(
+                            &mut socket,
+                            &WsServerFrame::Error { code: "invalid_event" },
+                        ).await.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
-            Message::Close(_) => break,
-            Message::Text(_) | Message::Binary(_) | Message::Pong(_) => {}
+            event = message_events.recv() => {
+                match event {
+                    Ok(event)
+                        if subscribed_conversations.contains(&event.conversation_id)
+                            && event.recipient_ids.contains(&identity.user_id) =>
+                    {
+                        if send_server_frame(
+                            &mut socket,
+                            &WsServerFrame::MessageNew { message: event.message },
+                        ).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if send_server_frame(
+                            &mut socket,
+                            &WsServerFrame::Error { code: "resync_required" },
+                        ).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = heartbeat.tick() => {
+                let now = tokio::time::Instant::now();
+                if last_ping_sent.is_some_and(|sent| now.duration_since(sent) >= WS_HEARTBEAT_TIMEOUT) {
+                    break;
+                }
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+                last_ping_sent = Some(now);
+            }
         }
     }
+}
+
+/// Apply one typed client command to the authenticated connection.
+async fn handle_client_frame(
+    socket: &mut WebSocket,
+    state: &AppState,
+    identity: AuthIdentity,
+    subscribed_conversations: &mut HashSet<Uuid>,
+    text: &str,
+) {
+    let frame = match serde_json::from_str::<WsClientFrame>(text) {
+        Ok(frame) => frame,
+        Err(_) => {
+            let _ = send_server_frame(
+                socket,
+                &WsServerFrame::Error {
+                    code: "invalid_event",
+                },
+            )
+            .await;
+            return;
+        }
+    };
+
+    match frame {
+        WsClientFrame::SendMessage {
+            conversation_id,
+            content,
+        } => {
+            if let Err(error) =
+                service::send_message(state, identity, conversation_id, &content).await
+            {
+                let _ = send_server_frame(
+                    socket,
+                    &WsServerFrame::Error {
+                        code: app_error_code(&error),
+                    },
+                )
+                .await;
+            }
+        }
+        WsClientFrame::Subscribe { conversation_id } => {
+            match service::subscribe_to_conversation(state, identity, conversation_id).await {
+                Ok(()) => {
+                    subscribed_conversations.insert(conversation_id);
+                    let _ = send_server_frame(
+                        socket,
+                        &WsServerFrame::ConversationSubscribed { conversation_id },
+                    )
+                    .await;
+                }
+                Err(error) => {
+                    let _ = send_server_frame(
+                        socket,
+                        &WsServerFrame::Error {
+                            code: app_error_code(&error),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+}
+
+/// Map internal application errors to stable, non-sensitive WebSocket codes.
+fn app_error_code(error: &AppError) -> &'static str {
+    match error {
+        AppError::Validation(_) => "invalid_request",
+        AppError::Conflict => "conflict",
+        AppError::Unauthorized | AppError::Unauthenticated => "unauthorized",
+        AppError::Forbidden => "forbidden",
+        AppError::Internal => "internal_error",
+    }
+}
+
+/// Serialize and send one typed application frame to the connected client.
+async fn send_server_frame(
+    socket: &mut WebSocket,
+    frame: &impl Serialize,
+) -> Result<(), axum::Error> {
+    let serialized = serde_json::to_string(frame).expect("WebSocket frames are serializable");
+    socket.send(Message::Text(serialized.into())).await
+}
+
+/// Close the socket when a required database check cannot be completed.
+async fn close_internal_error(socket: &mut WebSocket) {
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code: 1011,
+            reason: "internal server error".into(),
+        })))
+        .await;
 }
 
 /// Send a stable authentication error and close the socket with code `4401`.

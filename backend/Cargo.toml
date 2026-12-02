@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 argon2 = "0.6.0"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.23.1"
 chrono = "0.4.45"
@@ -27,6 +27,8 @@ utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3.31", default-features = false, features = ["sink"] }
 http-body-util = "0.1.5"
 rstest = "0.29.0"
+tokio-tungstenite = "0.29.0"
 tower = "0.5.3"

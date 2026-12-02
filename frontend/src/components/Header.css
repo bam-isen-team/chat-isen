@@ -1,0 +1,175 @@
+/* ==========================================================================
+   Barre flottante du chat (composant Header)
+   Couleurs et police : voir src/styles/tokens.css
+   Toutes les classes sont préfixées par « topbar » pour ne toucher aucune
+   autre page (le CSS de chaque composant est chargé partout avec Vite).
+   ========================================================================== */
+
+.topbar {
+	position: sticky;
+	top: 12px;
+	z-index: 10;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 15px;
+	margin: 12px 20px 0;
+	padding: 8px 12px 8px 16px;
+	border: 1px solid rgba(255, 255, 255, 0.2); /* détache la barre du haut du dégradé */
+	border-radius: 20px;
+	background-color: var(--color-blue-dark);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+	font-family: var(--font-family);
+}
+
+/* --- Logo ---------------------------------------------------------------- */
+
+.topbar-brand {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	border-radius: 12px;
+	color: var(--color-white);
+	text-decoration: none;
+}
+
+.topbar-brand img {
+	flex-shrink: 0;
+}
+
+.topbar-title {
+	font-size: 24px;
+	font-weight: bold;
+}
+
+/* --- Actions (profil + déconnexion) ------------------------------------- */
+
+.topbar-actions {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.topbar-profile {
+	position: relative;
+}
+
+.topbar-avatar {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 42px;
+	height: 42px;
+	padding: 0;
+	border: 2px solid var(--color-white);
+	border-radius: 50%;
+	background-color: var(--color-white);
+	color: var(--color-blue-dark);
+	font-family: inherit;
+	font-size: 18px;
+	font-weight: bold;
+	cursor: pointer;
+}
+
+.topbar-avatar:hover,
+.topbar-avatar[aria-expanded='true'] {
+	border-color: var(--color-red);
+}
+
+.topbar-logout {
+	padding: 10px 18px;
+	border: none;
+	border-radius: 10px;
+	background-color: var(--color-red);
+	color: var(--color-white);
+	font-family: inherit;
+	font-size: 16px;
+	font-weight: bold;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.topbar-logout:hover:enabled {
+	transform: scale(1.05);
+}
+
+.topbar-logout:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+/* Focus clavier bien visible sur le fond bleu */
+.topbar-brand:focus-visible,
+.topbar-avatar:focus-visible,
+.topbar-logout:focus-visible {
+	outline: 3px solid var(--color-white);
+	outline-offset: 3px;
+}
+
+/* --- Petit menu du profil ----------------------------------------------- */
+
+.topbar-menu {
+	position: absolute;
+	top: calc(100% + 10px);
+	right: 0;
+	min-width: 200px;
+	max-width: 80vw;
+	padding: 12px 15px;
+	border-top: 4px solid var(--color-red);
+	border-radius: 15px;
+	background-color: var(--color-white);
+	color: var(--color-blue-dark);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+
+.topbar-menu p {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.topbar-menu-name {
+	font-weight: bold;
+}
+
+.topbar-menu-email {
+	margin-top: 4px;
+	font-size: 14px;
+	opacity: 0.8;
+}
+
+/* --- Mobile -------------------------------------------------------------- */
+
+@media (max-width: 600px) {
+	.topbar {
+		top: 8px;
+		margin: 8px 10px 0;
+		padding: 6px 8px 6px 10px;
+		border-radius: 16px;
+	}
+
+	.topbar-brand img {
+		width: 34px;
+		height: 34px;
+	}
+
+	.topbar-title {
+		font-size: 20px;
+	}
+
+	.topbar-avatar {
+		width: 38px;
+		height: 38px;
+	}
+
+	.topbar-logout {
+		padding: 8px 12px;
+		font-size: 14px;
+	}
+}
+
+@media (max-width: 360px) {
+	.topbar-title {
+		display: none;
+	}
+}

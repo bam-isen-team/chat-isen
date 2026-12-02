@@ -35,6 +35,10 @@ pub enum AppError {
     #[error("invalid credentials")]
     Unauthorized,
 
+    /// The authenticated user is not allowed to perform this operation.
+    #[error("forbidden")]
+    Forbidden,
+
     /// An access token is missing, invalid, or no longer current.
     #[error("unauthorized")]
     Unauthenticated,
@@ -56,6 +60,7 @@ impl IntoResponse for AppError {
             AppError::Validation(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             AppError::Conflict => (StatusCode::CONFLICT, self.to_string()),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
+            AppError::Forbidden => (StatusCode::FORBIDDEN, self.to_string()),
             AppError::Unauthenticated => (StatusCode::UNAUTHORIZED, self.to_string()),
             AppError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()),
         };

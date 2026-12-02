@@ -9,6 +9,8 @@ pub mod auth;
 pub mod config;
 /// Shared API error types and their HTTP response mapping.
 pub mod error;
+/// Conversation, participant, and message endpoints.
+pub mod messaging;
 /// HTTP route construction and health checks.
 pub mod routes;
 /// State shared by request handlers.

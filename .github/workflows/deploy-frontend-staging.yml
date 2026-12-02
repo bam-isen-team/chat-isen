@@ -52,6 +52,9 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@v3
 
+      - name: Check GCP credentials
+        run: gcloud auth print-access-token >/dev/null
+
       - name: Configure Firebase Hosting site
         env:
           FIREBASE_HOSTING_SITE_ID: ${{ vars.FIREBASE_HOSTING_SITE_ID }}
@@ -61,4 +64,4 @@ jobs:
       - name: Deploy to Firebase Hosting
         env:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-        run: npx --yes firebase-tools@15.36.0 deploy --only hosting --project "$GCP_PROJECT_ID" --non-interactive
+        run: npx --yes firebase-tools@15.36.0 deploy --only hosting --project "$GCP_PROJECT_ID" --non-interactive --debug

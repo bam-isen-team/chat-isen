@@ -13,4 +13,4 @@ pub(crate) mod repository;
 /// Business operations shared by HTTP and WebSocket entry points.
 pub(crate) mod service;
 
-pub(crate) use events::MessageEventBus;
+pub(crate) use events::MessagingEventBus;

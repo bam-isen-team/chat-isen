@@ -82,6 +82,47 @@ The server broadcasts the persisted representation:
 }
 ```
 
+## Delivery and read receipts
+
+After receiving a message, a client can acknowledge delivery:
+
+```json
+{
+  "type": "message:delivered",
+  "conversation_id": "<uuid>",
+  "message_id": "<uuid>"
+}
+```
+
+When a user opens a conversation, the client can acknowledge reading through a
+message with:
+
+```json
+{
+  "type": "message:read",
+  "conversation_id": "<uuid>",
+  "message_id": "<uuid>"
+}
+```
+
+The server stores per-participant delivery and read message markers and their
+timestamps. A read acknowledgement also advances delivery. Markers only move
+forward in conversation order; duplicate and older acknowledgements are
+idempotent. The server broadcasts the updated marker to authorized participants:
+
+```json
+{
+  "type": "message:read",
+  "conversation_id": "<uuid>",
+  "message_id": "<uuid>",
+  "user_id": "<uuid>",
+  "read_at": "<RFC-3339 timestamp>"
+}
+```
+
+The delivery event has the same fields, with `type: "message:delivered"` and
+`delivered_at` in place of `read_at`.
+
 ## Errors and keepalive
 
 Application errors use a stable frame, for example

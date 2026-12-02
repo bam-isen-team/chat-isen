@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::{auth::identity::AuthIdentity, error::AppError, state::AppState};
 
 use super::{
-    events::MessageCreatedEvent,
+    events::{MessageCreatedEvent, MessageReceiptEvent, MessagingEvent, ReceiptKind},
     handlers::{MESSAGE_CONTENT_MAX, db_error, ensure_participant, validate_identity},
     repository,
 };
@@ -40,7 +40,37 @@ pub(crate) async fn send_message(
         message,
         recipient_ids,
     };
-    let _has_active_subscribers = state.message_events.publish(event.clone());
+    let _has_active_subscribers = state
+        .messaging_events
+        .publish(MessagingEvent::MessageCreated(event.clone()));
+    Ok(event)
+}
+
+/// Persist a delivery or read receipt and publish it when a marker advances.
+///
+/// Receipt updates are monotonic within a conversation. A repeated or older
+/// acknowledgement is idempotent and produces no duplicate event.
+///
+/// # Errors
+/// Returns `400` for an invalid message acknowledgement, `401` for an invalid
+/// or stale access token, `403` for a non-participant, and `500` for database
+/// failures.
+pub(crate) async fn record_receipt(
+    state: &AppState,
+    identity: AuthIdentity,
+    conversation_id: Uuid,
+    message_id: Uuid,
+    kind: ReceiptKind,
+) -> Result<Option<MessageReceiptEvent>, AppError> {
+    validate_identity(state, identity).await?;
+    let event =
+        repository::update_receipt(state, identity.user_id, conversation_id, message_id, kind)
+            .await?;
+    if let Some(event) = event.as_ref() {
+        let _has_active_subscribers = state
+            .messaging_events
+            .publish(MessagingEvent::ReceiptUpdated(event.clone()));
+    }
     Ok(event)
 }
 

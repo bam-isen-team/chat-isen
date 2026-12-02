@@ -30,6 +30,8 @@ auth milestones), apply them by hand against the running database
 Apply each new migration exactly once, in numeric order. For example, an
 existing database that has migration `001_schema` must also receive
 `002_messaging_model.up.sql` before the backend uses the Issue #11 schema.
+It must also receive `003_message_receipts.up.sql` before the backend handles
+Issue #12 delivery and read receipt events.
 
 ## Reverting a migration
 

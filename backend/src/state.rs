@@ -1,7 +1,7 @@
 //! Shared resources made available to Axum request handlers.
 
 use crate::config::Config;
-use crate::messaging::MessageEventBus;
+use crate::messaging::MessagingEventBus;
 use crate::websocket::WsTicketStore;
 
 /// Cloneable application state containing the database pool and runtime configuration.
@@ -14,7 +14,7 @@ pub struct AppState {
     /// Short-lived one-use tickets used to authenticate WebSocket connections.
     pub(crate) ws_tickets: std::sync::Arc<WsTicketStore>,
     /// Broadcast channel for messages committed by the messaging module.
-    pub(crate) message_events: MessageEventBus,
+    pub(crate) messaging_events: MessagingEventBus,
 }
 
 impl AppState {
@@ -24,7 +24,7 @@ impl AppState {
             pool,
             config,
             ws_tickets: std::sync::Arc::new(WsTicketStore::default()),
-            message_events: MessageEventBus::default(),
+            messaging_events: MessagingEventBus::default(),
         }
     }
 }

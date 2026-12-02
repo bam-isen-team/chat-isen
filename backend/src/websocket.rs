@@ -248,7 +248,7 @@ enum WsServerFrame {
 #[utoipa::path(
     post,
     path = "/auth/ws-ticket",
-    tag = "Authentication",
+    tag = "Auth",
     security(("BearerAuth" = [])),
     responses(
         (status = 201, description = "Single-use WebSocket ticket created", body = WsTicketResponse),

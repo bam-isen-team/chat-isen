@@ -1,5 +1,5 @@
 output "load_balancer_ip" {
-  description = "Create an A record for domain_name pointing here."
+  description = "Backend load balancer IP. If domain_name is set, create an A record for it pointing here; otherwise the backend is reachable over HTTP (port 80) on this IP."
   value       = google_compute_global_address.lb.address
 }
 
@@ -25,5 +25,57 @@ output "secret_resource_names" {
   value = {
     database_url = google_secret_manager_secret.database_url.id
     jwt_secret   = google_secret_manager_secret.jwt_secret.id
+  }
+}
+
+output "firebase_hosting_site_id" {
+  description = "Set this value as \"site\" in frontend/firebase.json so that `firebase deploy` targets this site."
+  value       = google_firebase_hosting_site.frontend.site_id
+}
+
+output "firebase_hosting_default_url" {
+  value = google_firebase_hosting_site.frontend.default_url
+}
+
+output "firebase_hosting_dns_records" {
+  description = "DNS records to create for frontend_domain_name (domain ownership, routing and TLS certificate). Run `terraform apply -refresh-only` if the list is empty right after creation."
+  value = var.frontend_domain_name == "" ? [] : distinct(concat(
+    flatten([
+      for update in try(google_firebase_hosting_custom_domain.frontend[0].required_dns_updates, []) : [
+        for set in update.desired : [
+          for record in set.records : {
+            name   = record.domain_name
+            type   = record.type
+            value  = record.rdata
+            action = record.required_action
+          }
+        ]
+      ]
+    ]),
+    flatten([
+      for cert in try(google_firebase_hosting_custom_domain.frontend[0].cert, []) : [
+        for verification in cert.verification : [
+          for dns in verification.dns : [
+            for set in dns.desired : [
+              for record in set.records : {
+                name   = record.domain_name
+                type   = record.type
+                value  = record.rdata
+                action = record.required_action
+              }
+            ]
+          ]
+        ]
+      ]
+    ]),
+  ))
+}
+
+output "firebase_hosting_custom_domain_state" {
+  description = "Ownership, hosting and certificate states. All three become ACTIVE once the DNS records have propagated."
+  value = var.frontend_domain_name == "" ? null : {
+    ownership   = google_firebase_hosting_custom_domain.frontend[0].ownership_state
+    hosting     = google_firebase_hosting_custom_domain.frontend[0].host_state
+    certificate = try(google_firebase_hosting_custom_domain.frontend[0].cert[0].state, null)
   }
 }

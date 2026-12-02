@@ -1,31 +1,31 @@
-# Infrastructure GCP
+# GCP Infrastructure
 
-Cette base Terraform reprend le schéma : VPC/subnet en `europe-west9`, Load Balancer HTTPS global avec certificat géré et Cloud Armor, backend Rust sur VM derrière un NEG zonal, VM STUN/TURN, Cloud SQL PostgreSQL privé, bucket privé, Artifact Registry, Secret Manager, IAM et observabilité.
+This Terraform configuration follows the diagram: a VPC and subnet in `europe-west9`, a global HTTPS load balancer with a managed certificate and Cloud Armor, a Rust backend VM behind a zonal NEG, a STUN/TURN VM, private PostgreSQL on Cloud SQL, a private storage bucket, Artifact Registry, Secret Manager, IAM, and observability resources.
 
-## Avant le déploiement
+## Before deployment
 
-- Choisir un projet GCP avec facturation active et autoriser les API nécessaires.
-- Fournir `project_id`, un nom DNS, et le mot de passe SQL. Ne commitez pas un fichier tfvars contenant un vrai secret.
-- Créer un A record DNS qui pointe vers `load_balancer_ip` après le premier apply. Le certificat ne sera actif qu'après propagation DNS.
-- Publier une image backend dans Artifact Registry. Le backend doit écouter sur `0.0.0.0:8080` et répondre `200` sur `/health`.
-- Ajouter une version à chacun des deux secrets après déploiement (`DATABASE_URL` et `JWT_SECRET`), puis mettre en place leur lecture au démarrage du conteneur. Les secrets sont créés sans version afin que leurs valeurs restent hors du state Terraform. Le compte de service backend ne peut lire que ces deux secrets.
-- Configurer TURN avec identifiants temporaires (TURN REST) et le port relay `49152-65535`; l'image TURN n'est pas fournie dans ce dépôt.
+- Choose a GCP project with billing enabled and enable the required APIs.
+- Provide `project_id`, a DNS name, and the SQL password. Do not commit a tfvars file containing a real secret.
+- After the first apply, create a DNS A record pointing to `load_balancer_ip`. The certificate will become active after DNS propagation.
+- Publish a backend image to Artifact Registry. The backend must listen on `0.0.0.0:8080` and return `200` from `/health`.
+- After deployment, add a version to each of the two secrets (`DATABASE_URL` and `JWT_SECRET`) and configure the container to read them at startup. The secrets are created without versions so their values stay out of Terraform state. The backend service account can access only these two secrets.
+- Configure TURN with temporary credentials (TURN REST) and the relay port range `49152-65535`. This repository does not include a TURN image.
 
-## Commandes
+## Commands
 
 ```sh
 cp terraform.tfvars.example terraform.tfvars
-# éditer terraform.tfvars, puis :
+# Edit terraform.tfvars, then run:
 terraform init
 terraform fmt -recursive
 terraform plan
 terraform apply
 ```
 
-Pour une première itération, `backend_image` peut être omis, mais l'image par défaut `backend:latest` doit déjà exister. Renseigner `turn_image` pour lancer un conteneur TURN. Les VMs sont dans une seule zone, comme dans le schéma; ce n'est pas une configuration hautement disponible.
+For an initial iteration, `backend_image` can be omitted, but the default image `backend:latest` must already exist. Set `turn_image` to run a TURN container. The VMs run in a single zone, as shown in the diagram; this is not a highly available setup.
 
-## Éléments à compléter selon l'environnement
+## Environment-specific items
 
-GitHub Actions peut utiliser Workload Identity Federation en renseignant `github_repository`. L'identité est limitée à ce dépôt et peut publier dans Artifact Registry et déployer Firebase Hosting. Il reste à configurer les workflows dans le dépôt. La création du site Firebase Hosting reste à rattacher au projet Firebase choisi. Le bucket de fichiers est privé avec accès uniforme.
+GitHub Actions can use Workload Identity Federation when `github_repository` is set. The identity is restricted to that repository and can publish to Artifact Registry and deploy to Firebase Hosting. The workflows still need to be configured in the repository. The Firebase Hosting site itself must be connected to the chosen Firebase project. The file storage bucket is private and uses uniform bucket-level access.
 
-Les règles Cloud Armor sont volontairement permissives par défaut pour permettre l'accès à l'application; ajouter les règles anti-abus attendues avant une mise en production. Le secret SQL fourni par variable est conservé dans le state Terraform: utiliser un backend state chiffré et à accès restreint.
+Cloud Armor rules are permissive by default to allow application traffic; add the required abuse protection rules before production. The SQL password supplied through a variable is stored in Terraform state, so use an encrypted state backend with restricted access.

@@ -1,5 +1,8 @@
 import { LocationProvider, Router, Route, hydrate, prerender as ssr } from 'preact-iso';
 
+// Variables de couleurs et de police, chargées avant le CSS des pages.
+import './styles/tokens.css';
+
 import { Login } from './pages/Login/Login.jsx';
 import { NotFound } from './pages/_404.jsx';
 import { Registration } from './pages/Registration/Registration.jsx';

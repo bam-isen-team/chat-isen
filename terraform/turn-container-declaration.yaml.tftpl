@@ -1,0 +1,16 @@
+spec:
+  containers:
+  - name: turn
+    image: ${image}
+    stdin: false
+    tty: false
+    ports:
+    - name: stun-turn-udp
+      hostPort: 3478
+      containerPort: 3478
+      protocol: UDP
+    - name: stun-turn-tcp
+      hostPort: 3478
+      containerPort: 3478
+      protocol: TCP
+  restartPolicy: Always

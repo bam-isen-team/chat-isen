@@ -2,6 +2,7 @@ import { LocationProvider, Router, Route, hydrate, prerender as ssr } from 'prea
 
 // Variables de couleurs et de police, chargées avant le CSS des pages.
 import './styles/tokens.css';
+import './styles/base.css';
 
 import { Login } from './pages/Login/Login.jsx';
 import { NotFound } from './pages/_404.jsx';

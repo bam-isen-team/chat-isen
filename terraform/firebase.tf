@@ -34,7 +34,7 @@ resource "google_firebase_hosting_custom_domain" "frontend" {
 
   lifecycle {
     precondition {
-      condition     = var.frontend_domain_name != var.domain_name
+      condition     = var.domain_name == "" || var.frontend_domain_name != var.domain_name
       error_message = "frontend_domain_name must differ from domain_name, which already points to the backend load balancer."
     }
   }

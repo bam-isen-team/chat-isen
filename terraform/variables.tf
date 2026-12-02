@@ -22,8 +22,9 @@ variable "app_name" {
 }
 
 variable "domain_name" {
-  description = "DNS name served by the HTTPS load balancer. Point its A record to the output IP."
+  description = "DNS name served by the HTTPS load balancer (managed certificate). Point its A record to the output IP. Leave empty while the backend has no domain: the load balancer is then served over HTTP on its IP only."
   type        = string
+  default     = ""
 }
 
 variable "frontend_domain_name" {
@@ -79,9 +80,9 @@ variable "turn_udp_ports" {
 }
 
 variable "sql_tier" {
-  description = "Cloud SQL machine tier."
+  description = "Cloud SQL machine tier. db-perf-optimized-N-* tiers are Enterprise Plus; db-custom-* tiers are not accepted with it."
   type        = string
-  default     = "db-custom-2-7680"
+  default     = "db-perf-optimized-N-2"
 }
 
 variable "sql_password" {

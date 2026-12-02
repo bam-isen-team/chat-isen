@@ -1,5 +1,5 @@
 output "load_balancer_ip" {
-  description = "Create an A record for domain_name pointing here."
+  description = "Backend load balancer IP. If domain_name is set, create an A record for it pointing here; otherwise the backend is reachable over HTTP (port 80) on this IP."
   value       = google_compute_global_address.lb.address
 }
 

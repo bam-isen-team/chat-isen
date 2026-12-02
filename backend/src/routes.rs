@@ -33,6 +33,7 @@ use crate::state::AppState;
         crate::messaging::handlers::list_conversations,
         crate::messaging::handlers::get_conversation,
         crate::messaging::handlers::list_messages,
+        crate::messaging::handlers::list_messages_since,
         crate::messaging::handlers::send_message,
         crate::messaging::handlers::add_participant,
         crate::messaging::handlers::remove_participant,
@@ -54,6 +55,7 @@ use crate::state::AppState;
             crate::messaging::handlers::AddParticipantRequest,
             crate::messaging::handlers::RenameGroupRequest,
             crate::messaging::handlers::MessagesPage,
+            crate::messaging::handlers::MessagesSincePage,
             crate::websocket::WsTicketResponse
         )
     ),
@@ -122,6 +124,10 @@ pub fn build_router(state: AppState) -> Router {
             "/conversations/{conversation_id}/messages",
             get(crate::messaging::handlers::list_messages)
                 .post(crate::messaging::handlers::send_message),
+        )
+        .route(
+            "/conversations/{conversation_id}/messages/since",
+            get(crate::messaging::handlers::list_messages_since),
         )
         .route(
             "/conversations/{conversation_id}/participants",

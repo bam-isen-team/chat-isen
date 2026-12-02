@@ -28,6 +28,8 @@ use crate::{
 const PAGE_SIZE_DEFAULT: i64 = 50;
 /// Largest page size accepted by the history endpoint.
 const PAGE_SIZE_MAX: i64 = 100;
+/// Default number of missed messages returned by a catch-up request.
+const CATCH_UP_PAGE_SIZE_DEFAULT: i64 = 100;
 /// Maximum number of characters accepted for a group name.
 const GROUP_NAME_MAX: usize = 100;
 /// Maximum number of initial, non-creator group participants.
@@ -121,6 +123,19 @@ pub struct MessagesPage {
     next_before_id: Option<Uuid>,
 }
 
+/// One chronological slice of messages newer than a synchronization cursor.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MessagesSincePage {
+    /// Messages ordered from oldest to newest after the supplied cursor.
+    messages: Vec<MessageResponse>,
+    /// Whether more messages remain after this page.
+    has_more: bool,
+    /// Timestamp component of the cursor for the next catch-up request.
+    next_after_created_at: Option<String>,
+    /// UUID component of the cursor for the next catch-up request.
+    next_after_id: Option<Uuid>,
+}
+
 /// Query parameters for cursor-based message history.
 #[derive(Debug, Deserialize)]
 pub struct HistoryQuery {
@@ -130,6 +145,15 @@ pub struct HistoryQuery {
     before_created_at: Option<String>,
     /// Message UUID paired with `before_created_at` to break timestamp ties.
     before_id: Option<Uuid>,
+}
+
+/// Query parameters for catching up on messages after the last known message.
+#[derive(Debug, Deserialize)]
+pub struct MessagesSinceQuery {
+    /// UUID of the last message the client has already acknowledged.
+    after_id: Uuid,
+    /// Requested page size; defaults to 100 and is capped at 100.
+    limit: Option<i64>,
 }
 
 /// Create a direct conversation, or return the existing conversation for that pair.
@@ -492,6 +516,93 @@ pub(crate) async fn list_messages(
             .as_ref()
             .map(|message| message.created_at.clone()),
         next_before_id: next_cursor.map(|message| message.id),
+    }))
+}
+
+/// Return messages committed after the client's last acknowledged message.
+///
+/// The `(created_at, id)` cursor handles messages with identical timestamps.
+/// Results are ordered oldest-first and paginated so reconnecting clients can
+/// retrieve every missed message without downloading all conversation history.
+///
+/// # Errors
+/// Returns `400` for an invalid page size or cursor, `401` for an invalid or
+/// stale access token, `403` for a non-participant, and `500` for database
+/// failures.
+#[utoipa::path(
+    get,
+    path = "/conversations/{conversation_id}/messages/since",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(
+        ("conversation_id" = Uuid, Path, description = "Conversation ID"),
+        ("after_id" = Uuid, Query, description = "ID of the last message already received"),
+        ("limit" = Option<i64>, Query, description = "Page size, 1 to 100; defaults to 100")
+    ),
+    responses(
+        (status = 200, description = "Messages after the synchronization cursor", body = MessagesSincePage),
+        (status = 400, description = "Invalid page size or cursor", body = ErrorResponse),
+        (status = 403, description = "Not a conversation participant", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn list_messages_since(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path(conversation_id): Path<Uuid>,
+    Query(query): Query<MessagesSinceQuery>,
+) -> Result<Json<MessagesSincePage>, AppError> {
+    validate_identity(&state, identity).await?;
+    ensure_participant(&state, conversation_id, identity.user_id).await?;
+    let limit = query.limit.unwrap_or(CATCH_UP_PAGE_SIZE_DEFAULT);
+    if !(1..=PAGE_SIZE_MAX).contains(&limit) {
+        return Err(AppError::Validation(format!(
+            "limit must be between 1 and {PAGE_SIZE_MAX}"
+        )));
+    }
+
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| db_error(error, "checking out a database connection"))?;
+    let cursor = client
+        .query_opt(
+            "SELECT created_at FROM messages WHERE conversation_id = $1 AND id = $2",
+            &[&conversation_id, &query.after_id],
+        )
+        .await
+        .map_err(|error| db_error(error, "checking the message catch-up cursor"))?
+        .ok_or_else(|| {
+            AppError::Validation("after_id must identify a message in this conversation".into())
+        })?;
+    let after_created_at: DateTime<Utc> = cursor.get("created_at");
+    let mut rows = client
+        .query(
+            "SELECT id, conversation_id, sender_id, content, created_at, updated_at \
+             FROM messages \
+             WHERE conversation_id = $1 AND (created_at, id) > ($2, $3) \
+             ORDER BY created_at ASC, id ASC LIMIT $4",
+            &[
+                &conversation_id,
+                &after_created_at,
+                &query.after_id,
+                &(limit + 1),
+            ],
+        )
+        .await
+        .map_err(|error| db_error(error, "loading messages after the catch-up cursor"))?;
+    let has_more = rows.len() as i64 > limit;
+    if has_more {
+        rows.pop();
+    }
+    let messages: Vec<_> = rows.iter().map(message_from_row).collect();
+    let next_cursor = messages.last();
+
+    Ok(Json(MessagesSincePage {
+        next_after_created_at: next_cursor.map(|message| message.created_at.clone()),
+        next_after_id: next_cursor.map(|message| message.id),
+        messages,
+        has_more,
     }))
 }
 

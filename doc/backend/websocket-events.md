@@ -123,6 +123,25 @@ idempotent. The server broadcasts the updated marker to authorized participants:
 The delivery event has the same fields, with `type: "message:delivered"` and
 `delivered_at` in place of `read_at`.
 
+## Catch-up after reconnect
+
+Keep the ID of the latest message processed in each conversation. After
+`conversations:subscribed`, fetch missed messages with the authenticated HTTP
+endpoint:
+
+```text
+GET /conversations/<conversation-id>/messages/since?after_id=<last-message-id>&limit=100
+```
+
+The endpoint returns messages oldest-first and a `has_more` flag. When more
+messages remain, repeat the request with `after_id` set to `next_after_id` from
+the previous page. If a conversation has no saved message ID yet, load its
+initial page from `GET /conversations/<conversation-id>/messages?limit=50` and
+store the ID of its newest message.
+
+Run the same catch-up after receiving `resync_required`, which indicates that
+the in-process event buffer dropped events while a connection was slow.
+
 ## Errors and keepalive
 
 Application errors use a stable frame, for example

@@ -1,0 +1,420 @@
+resource "google_compute_network" "vpc" {
+  name                    = "${var.app_name}-vpc"
+  auto_create_subnetworks = false
+  depends_on              = [google_project_service.apis]
+}
+
+resource "google_compute_subnetwork" "app" {
+  name                     = "${var.app_name}-subnet"
+  region                   = var.region
+  network                  = google_compute_network.vpc.id
+  ip_cidr_range            = var.network_cidr
+  private_ip_google_access = true
+}
+
+resource "google_compute_global_address" "lb" {
+  name = "${var.app_name}-lb-ip"
+}
+
+resource "google_compute_global_address" "private_service_access" {
+  name          = "${var.app_name}-sql-private-range"
+  purpose       = "VPC_PEERING"
+  address_type  = "INTERNAL"
+  prefix_length = 16
+  network       = google_compute_network.vpc.id
+}
+
+resource "google_service_networking_connection" "private_vpc_connection" {
+  network                 = google_compute_network.vpc.id
+  service                 = "servicenetworking.googleapis.com"
+  reserved_peering_ranges = [google_compute_global_address.private_service_access.name]
+  depends_on              = [google_project_service.apis]
+}
+
+resource "google_compute_firewall" "backend_from_lb" {
+  name      = "${var.app_name}-allow-lb-health-checks"
+  network   = google_compute_network.vpc.name
+  direction = "INGRESS"
+  priority  = 1000
+  source_ranges = [
+    "35.191.0.0/16",
+    "130.211.0.0/22",
+  ]
+  target_service_accounts = [google_service_account.backend.email]
+  allow {
+    protocol = "tcp"
+    ports    = [tostring(var.backend_port)]
+  }
+}
+
+resource "google_compute_firewall" "turn" {
+  name                    = "${var.app_name}-turn-ingress"
+  network                 = google_compute_network.vpc.name
+  direction               = "INGRESS"
+  priority                = 1000
+  source_ranges           = ["0.0.0.0/0"]
+  target_service_accounts = [google_service_account.turn.email]
+  allow {
+    protocol = "udp"
+    ports    = ["3478", var.turn_udp_ports]
+  }
+  allow {
+    protocol = "tcp"
+    ports    = ["3478", "443"]
+  }
+}
+
+resource "google_compute_firewall" "iap_ssh" {
+  name                    = "${var.app_name}-iap-ssh"
+  network                 = google_compute_network.vpc.name
+  direction               = "INGRESS"
+  source_ranges           = ["35.235.240.0/20"]
+  target_service_accounts = [google_service_account.backend.email, google_service_account.turn.email]
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+}
+
+resource "google_sql_database_instance" "postgres" {
+  name                = "${var.app_name}-postgres"
+  region              = var.region
+  database_version    = "POSTGRES_16"
+  deletion_protection = true
+  settings {
+    tier              = var.sql_tier
+    availability_type = "ZONAL"
+    disk_type         = "PD_SSD"
+    disk_size         = 20
+    disk_autoresize   = true
+    backup_configuration {
+      enabled                        = true
+      point_in_time_recovery_enabled = true
+    }
+    ip_configuration {
+      ipv4_enabled                                  = false
+      private_network                               = google_compute_network.vpc.id
+      enable_private_path_for_google_cloud_services = true
+    }
+    user_labels = var.labels
+  }
+  depends_on = [google_service_networking_connection.private_vpc_connection]
+}
+
+resource "google_sql_database" "app" {
+  name     = "chatisen"
+  instance = google_sql_database_instance.postgres.name
+}
+
+resource "google_sql_user" "app" {
+  name     = "chatisen"
+  instance = google_sql_database_instance.postgres.name
+  password = var.sql_password
+}
+
+resource "google_storage_bucket" "uploads" {
+  name                        = "${var.project_id}-${var.app_name}-files"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+  labels                      = var.labels
+}
+
+resource "google_artifact_registry_repository" "docker" {
+  location      = var.region
+  repository_id = "${var.app_name}-images"
+  description   = "Docker images for the Chat ISEN backend and TURN service"
+  format        = "DOCKER"
+  labels        = var.labels
+}
+
+resource "google_service_account" "backend" {
+  account_id   = "${var.app_name}-backend"
+  display_name = "Chat ISEN backend VM"
+}
+
+resource "google_service_account" "turn" {
+  account_id   = "${var.app_name}-turn"
+  display_name = "Chat ISEN STUN/TURN VM"
+}
+
+resource "google_project_iam_member" "backend_logs" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_project_iam_member" "backend_metrics" {
+  project = var.project_id
+  role    = "roles/monitoring.metricWriter"
+  member  = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_project_iam_member" "backend_artifact_reader" {
+  project = var.project_id
+  role    = "roles/artifactregistry.reader"
+  member  = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_secret_manager_secret" "database_url" {
+  secret_id = "${var.app_name}-database-url"
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_iam_member" "database_url_accessor" {
+  secret_id = google_secret_manager_secret.database_url.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "jwt_accessor" {
+  secret_id = google_secret_manager_secret.jwt_secret.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_secret_manager_secret" "jwt_secret" {
+  secret_id = "${var.app_name}-jwt-secret"
+  replication {
+    auto {}
+  }
+}
+
+resource "google_compute_instance" "backend" {
+  name         = "${var.app_name}-backend"
+  zone         = var.zone
+  machine_type = var.backend_machine_type
+  tags         = ["${var.app_name}-backend"]
+  boot_disk {
+    initialize_params { image = "cos-cloud/cos-stable" }
+  }
+  network_interface {
+    subnetwork = google_compute_subnetwork.app.id
+  }
+  service_account {
+    email  = google_service_account.backend.email
+    scopes = ["cloud-platform"]
+  }
+  metadata = {
+    gce-container-declaration = templatefile("${path.module}/container-declaration.yaml.tftpl", {
+      image = var.backend_image != "" ? var.backend_image : "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.docker.repository_id}/backend:latest"
+      port  = var.backend_port
+    })
+    enable-oslogin = "TRUE"
+  }
+  labels     = var.labels
+  depends_on = [google_project_iam_member.backend_artifact_reader]
+}
+
+resource "google_compute_instance" "turn" {
+  name         = "${var.app_name}-turn"
+  zone         = var.zone
+  machine_type = var.turn_machine_type
+  tags         = ["${var.app_name}-turn"]
+  boot_disk {
+    initialize_params { image = "cos-cloud/cos-stable" }
+  }
+  network_interface {
+    subnetwork = google_compute_subnetwork.app.id
+    access_config {}
+  }
+  service_account {
+    email  = google_service_account.turn.email
+    scopes = ["cloud-platform"]
+  }
+  metadata = merge({ enable-oslogin = "TRUE" }, var.turn_image != "" ? {
+    gce-container-declaration = templatefile("${path.module}/turn-container-declaration.yaml.tftpl", { image = var.turn_image })
+  } : {})
+  labels = var.labels
+}
+
+resource "google_compute_health_check" "backend" {
+  name                = "${var.app_name}-backend-health"
+  check_interval_sec  = 10
+  timeout_sec         = 5
+  healthy_threshold   = 2
+  unhealthy_threshold = 3
+  http_health_check {
+    port         = var.backend_port
+    request_path = "/health"
+  }
+}
+
+resource "google_compute_network_endpoint_group" "backend" {
+  name                  = "${var.app_name}-backend-neg"
+  zone                  = var.zone
+  network               = google_compute_network.vpc.id
+  subnetwork            = google_compute_subnetwork.app.id
+  network_endpoint_type = "GCE_VM_IP_PORT"
+  default_port          = var.backend_port
+}
+
+resource "google_compute_network_endpoint" "backend" {
+  network_endpoint_group = google_compute_network_endpoint_group.backend.name
+  zone                   = var.zone
+  instance               = google_compute_instance.backend.name
+  ip_address             = google_compute_instance.backend.network_interface[0].network_ip
+  port                   = var.backend_port
+  lifecycle {
+    replace_triggered_by = [google_compute_instance.backend.id]
+  }
+}
+
+resource "google_compute_backend_service" "backend" {
+  name                  = "${var.app_name}-backend-service"
+  protocol              = "HTTP"
+  load_balancing_scheme = "EXTERNAL_MANAGED"
+  port_name             = "http"
+  timeout_sec           = 60
+  health_checks         = [google_compute_health_check.backend.id]
+  security_policy       = google_compute_security_policy.armor.id
+  backend {
+    group = google_compute_network_endpoint_group.backend.id
+  }
+}
+
+resource "google_compute_security_policy" "armor" {
+  name = "${var.app_name}-armor"
+  type = "CLOUD_ARMOR"
+  rule {
+    action   = "allow"
+    priority = 2147483647
+    match {
+      versioned_expr = "SRC_IPS_V1"
+      config {
+        src_ip_ranges = ["*"]
+      }
+    }
+    description = "Default allow; add application-specific Cloud Armor rules here."
+  }
+}
+
+resource "google_certificate_manager_certificate" "https" {
+  name        = "${var.app_name}-cert"
+  description = "Managed TLS certificate for ${var.domain_name}"
+  scope       = "DEFAULT"
+  managed {
+    domains = [var.domain_name]
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_certificate_manager_certificate_map" "https" {
+  name = "${var.app_name}-cert-map"
+}
+
+resource "google_certificate_manager_certificate_map_entry" "https" {
+  name         = "${var.app_name}-cert-entry"
+  map          = google_certificate_manager_certificate_map.https.name
+  certificates = [google_certificate_manager_certificate.https.id]
+  hostname     = var.domain_name
+}
+
+resource "google_compute_url_map" "https" {
+  name            = "${var.app_name}-url-map"
+  default_service = google_compute_backend_service.backend.id
+}
+
+resource "google_compute_target_https_proxy" "https" {
+  name            = "${var.app_name}-https-proxy"
+  url_map         = google_compute_url_map.https.id
+  certificate_map = "//certificatemanager.googleapis.com/${google_certificate_manager_certificate_map.https.id}"
+}
+
+resource "google_compute_global_forwarding_rule" "https" {
+  name                  = "${var.app_name}-https-forwarding-rule"
+  ip_address            = google_compute_global_address.lb.address
+  target                = google_compute_target_https_proxy.https.id
+  port_range            = "443"
+  load_balancing_scheme = "EXTERNAL_MANAGED"
+}
+
+resource "google_logging_project_sink" "application" {
+  name                   = "${var.app_name}-application-logs"
+  destination            = "logging.googleapis.com/projects/${var.project_id}/locations/global/buckets/${google_logging_project_bucket_config.application.bucket_id}"
+  filter                 = "resource.type=\"gce_instance\" AND resource.labels.project_id=\"${var.project_id}\""
+  unique_writer_identity = true
+}
+
+resource "google_logging_project_bucket_config" "application" {
+  project        = var.project_id
+  location       = "global"
+  bucket_id      = "${var.app_name}-application"
+  retention_days = 30
+}
+
+resource "google_project_iam_member" "log_sink_bucket_writer" {
+  project = var.project_id
+  role    = "roles/logging.bucketWriter"
+  member  = google_logging_project_sink.application.writer_identity
+}
+
+resource "google_monitoring_alert_policy" "backend_down" {
+  display_name = "${var.app_name}: backend VM unavailable"
+  combiner     = "OR"
+  conditions {
+    display_name = "Backend VM uptime check"
+    condition_threshold {
+      filter          = "metric.type=\"compute.googleapis.com/instance/uptime\" AND resource.type=\"gce_instance\" AND resource.label.instance_name=\"${google_compute_instance.backend.name}\""
+      comparison      = "COMPARISON_LT"
+      threshold_value = 1
+      duration        = "300s"
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+  notification_channels = []
+}
+
+resource "google_iam_workload_identity_pool" "github" {
+  count                     = var.github_repository == "" ? 0 : 1
+  workload_identity_pool_id = "${var.app_name}-github"
+  display_name              = "${var.app_name} GitHub Actions"
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  count                              = var.github_repository == "" ? 0 : 1
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github[0].workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-actions"
+  display_name                       = "GitHub Actions OIDC"
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.repository" = "assertion.repository"
+  }
+  attribute_condition = "assertion.repository == '${var.github_repository}'"
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account" "github_deploy" {
+  count        = var.github_repository == "" ? 0 : 1
+  account_id   = "${var.app_name}-github-deploy"
+  display_name = "${var.app_name} GitHub Actions deploy"
+}
+
+resource "google_service_account_iam_member" "github_wif" {
+  count              = var.github_repository == "" ? 0 : 1
+  service_account_id = google_service_account.github_deploy[0].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github[0].name}/attribute.repository/${var.github_repository}"
+}
+
+resource "google_project_iam_member" "github_artifact_writer" {
+  count   = var.github_repository == "" ? 0 : 1
+  project = var.project_id
+  role    = "roles/artifactregistry.writer"
+  member  = "serviceAccount:${google_service_account.github_deploy[0].email}"
+}
+
+resource "google_project_iam_member" "github_firebase_deployer" {
+  count   = var.github_repository == "" ? 0 : 1
+  project = var.project_id
+  role    = "roles/firebasehosting.admin"
+  member  = "serviceAccount:${google_service_account.github_deploy[0].email}"
+}

@@ -9,3 +9,12 @@
 body {
 	margin: 0;
 }
+
+/* Champs de saisie : fond et texte suivent le thème. En thème clair, ce sont
+   les valeurs par défaut du navigateur (blanc / noir). */
+input,
+textarea,
+select {
+	background-color: var(--color-surface-input);
+	color: var(--color-text-input);
+}

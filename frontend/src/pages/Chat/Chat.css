@@ -16,7 +16,7 @@
 	box-sizing: border-box;
 	font-family: var(--font-family);
 	background: var(--gradient-page);
-	color: var(--color-blue-dark);
+	color: var(--color-text);
 }
 
 /* L'en-tête est la barre flottante du composant Header (src/components/Header.css). */
@@ -50,7 +50,7 @@
 	display: flex;
 	flex-direction: column;
 	width: 250px;
-	background-color: var(--color-grey-light);
+	background-color: var(--color-surface);
 	border-radius: 20px;
 	overflow: hidden;
 }
@@ -64,25 +64,27 @@
 
 .chat-conversation {
 	width: 100%;
-	margin-bottom: 5px;
-	padding: 10px;
+	margin-bottom: var(--density-list-gap);
+	padding: var(--density-list-padding);
 	border: none;
 	border-left: 4px solid transparent;
 	border-radius: 10px;
-	background-color: var(--color-white);
-	color: var(--color-blue-dark);
+	background-color: var(--color-surface-item);
+	color: var(--color-text);
 	font-family: inherit;
-	font-size: 16px;
+	font-size: calc(16px * var(--text-scale));
 	text-align: left;
 	cursor: pointer;
 }
 
 .chat-conversation:hover {
-	border-left-color: var(--color-blue-dark);
+	border-left-color: var(--color-focus);
+	background-color: var(--color-surface-item-hover);
 }
 
 .chat-conversation.is-active {
 	border-left-color: var(--color-red);
+	background-color: var(--color-surface-item-hover);
 	font-weight: bold;
 }
 
@@ -108,18 +110,18 @@
 	gap: 4px;
 	padding: 2px 8px;
 	border-radius: 10px;
-	font-size: 12px;
+	font-size: calc(12px * var(--text-scale));
 	font-weight: bold;
 	line-height: 1.4;
 }
 
 .chat-kind.is-private {
-	background-color: var(--color-grey-light);
-	color: var(--color-blue-dark);
+	background-color: var(--color-surface);
+	color: var(--color-text);
 }
 
 .chat-kind.is-group {
-	background-color: var(--color-blue-dark);
+	background-color: var(--color-primary);
 	color: var(--color-white);
 }
 
@@ -143,7 +145,7 @@
 	border-radius: 11px;
 	background-color: var(--color-red);
 	color: var(--color-white);
-	font-size: 12px;
+	font-size: calc(12px * var(--text-scale));
 	font-weight: bold;
 	text-align: center;
 }
@@ -154,15 +156,15 @@
 	padding: 10px;
 	border: none;
 	border-radius: 10px;
-	background-color: var(--color-blue-dark);
+	background-color: var(--color-primary);
 	color: var(--color-white);
 	font-family: inherit;
-	font-size: 15px;
+	font-size: calc(15px * var(--text-scale));
 	cursor: pointer;
 }
 
 .chat-new-toggle:hover {
-	background-color: var(--color-blue-hover-login);
+	background-color: var(--color-primary-hover);
 }
 
 .chat-new {
@@ -172,16 +174,16 @@
 	margin: 10px 10px 0;
 	padding: 10px;
 	border-radius: 10px;
-	background-color: var(--color-white);
-	font-size: 14px;
+	background-color: var(--color-surface-item);
+	font-size: calc(14px * var(--text-scale));
 }
 
 .chat-new input {
 	padding: 8px;
-	border: 1px solid var(--color-grey-border);
+	border: 1px solid var(--color-border);
 	border-radius: 8px;
 	font-family: inherit;
-	font-size: 14px;
+	font-size: calc(14px * var(--text-scale));
 }
 
 .chat-new label {
@@ -190,7 +192,7 @@
 
 .chat-new-hint {
 	margin: 0;
-	font-size: 13px;
+	font-size: calc(13px * var(--text-scale));
 	opacity: 0.8;
 }
 
@@ -218,9 +220,9 @@
 	gap: 4px;
 	padding: 2px 4px 2px 10px;
 	border-radius: 14px;
-	background-color: var(--color-blue-dark);
+	background-color: var(--color-primary);
 	color: var(--color-white);
-	font-size: 13px;
+	font-size: calc(13px * var(--text-scale));
 }
 
 .chat-new-selected button {
@@ -231,7 +233,7 @@
 	border-radius: 50%;
 	background: transparent;
 	color: inherit;
-	font-size: 16px;
+	font-size: calc(16px * var(--text-scale));
 	line-height: 1;
 	cursor: pointer;
 }
@@ -257,20 +259,20 @@
 	padding: 6px 8px;
 	border: none;
 	border-radius: 8px;
-	background-color: var(--color-grey-light);
-	color: var(--color-blue-dark);
+	background-color: var(--color-surface);
+	color: var(--color-text);
 	font-family: inherit;
-	font-size: 14px;
+	font-size: calc(14px * var(--text-scale));
 	text-align: left;
 	cursor: pointer;
 }
 
 .chat-new-suggestions button:hover {
-	background-color: var(--color-grey-border);
+	background-color: var(--color-border);
 }
 
 .chat-new-suggestion-username {
-	font-size: 12px;
+	font-size: calc(12px * var(--text-scale));
 	opacity: 0.7;
 }
 
@@ -291,15 +293,15 @@
 	padding: 6px 14px;
 	border: none;
 	border-radius: 8px;
-	background-color: var(--color-blue-dark);
+	background-color: var(--color-primary);
 	color: var(--color-white);
 	font-family: inherit;
 	cursor: pointer;
 }
 
 .chat-new-actions button.is-secondary {
-	background-color: var(--color-grey-light);
-	color: var(--color-blue-dark);
+	background-color: var(--color-surface);
+	color: var(--color-text);
 }
 
 .chat-new-actions button:disabled {
@@ -312,7 +314,7 @@
 	padding: 0;
 	border: none;
 	background: none;
-	color: var(--color-red);
+	color: var(--color-text-accent);
 	font-family: inherit;
 	font-size: inherit;
 	text-decoration: underline;
@@ -332,7 +334,7 @@
 	flex-direction: column;
 	flex: 1;
 	min-width: 0;
-	background-color: var(--color-grey-light);
+	background-color: var(--color-surface);
 	border-radius: 20px;
 	overflow: hidden;
 }
@@ -341,7 +343,7 @@
 	display: flex;
 	flex-direction: column;
 	flex: 1;
-	gap: 10px;
+	gap: var(--density-message-gap);
 	margin: 0;
 	padding: 20px;
 	list-style: none;
@@ -357,11 +359,11 @@
 .chat-message {
 	align-self: flex-start;
 	max-width: 60%;
-	padding: 10px 15px;
+	padding: var(--density-bubble-padding);
 	border-radius: 20px;
 	border-bottom-left-radius: 5px;
-	background-color: var(--color-white);
-	color: var(--color-blue-dark);
+	background-color: var(--color-surface-item);
+	color: var(--color-text);
 }
 
 /* Bulle d'un message envoyé */
@@ -369,18 +371,18 @@
 	align-self: flex-end;
 	border-bottom-left-radius: 20px;
 	border-bottom-right-radius: 5px;
-	background-color: var(--color-blue-dark);
+	background-color: var(--color-primary);
 	color: var(--color-white);
 }
 
 .chat-message p {
-	margin: 5px 0;
+	margin: var(--density-bubble-text-margin);
 	overflow-wrap: anywhere;
 }
 
 .chat-message-author {
-	color: var(--color-red);
-	font-size: 14px;
+	color: var(--color-text-accent);
+	font-size: calc(14px * var(--text-scale));
 	font-weight: bold;
 }
 
@@ -390,22 +392,22 @@
 
 .chat-message-time {
 	display: block;
-	font-size: 12px;
+	font-size: calc(12px * var(--text-scale));
 	text-align: right;
 	opacity: 0.7;
 }
 
 .chat-older {
 	align-self: center;
-	font-size: 14px;
+	font-size: calc(14px * var(--text-scale));
 }
 
 .chat-error {
 	margin: 0;
 	padding: 8px 20px;
-	background-color: var(--color-white);
+	background-color: var(--color-surface-item);
 	color: var(--color-error);
-	font-size: 14px;
+	font-size: calc(14px * var(--text-scale));
 }
 
 /* --- Saisie d'un message ------------------------------------------------- */
@@ -414,33 +416,33 @@
 	display: flex;
 	gap: 10px;
 	padding: 15px 20px;
-	border-top: 1px solid var(--color-grey-border);
+	border-top: 1px solid var(--color-border);
 }
 
 .chat-input input {
 	flex: 1;
 	padding: 10px;
-	border: 1px solid var(--color-grey-border);
+	border: 1px solid var(--color-border);
 	border-radius: 10px;
-	background-color: var(--color-white);
-	color: var(--color-black);
+	background-color: var(--color-surface-input);
+	color: var(--color-text-input);
 	font-family: inherit;
-	font-size: 16px;
+	font-size: max(16px, calc(16px * var(--text-scale)));
 }
 
 .chat-input button {
 	padding: 10px 20px;
 	border: none;
 	border-radius: 10px;
-	background-color: var(--color-blue-dark);
+	background-color: var(--color-primary);
 	color: var(--color-white);
 	font-family: inherit;
-	font-size: 16px;
+	font-size: calc(16px * var(--text-scale));
 	cursor: pointer;
 }
 
 .chat-input button:hover:enabled {
-	background-color: var(--color-blue-hover-login);
+	background-color: var(--color-primary-hover);
 	transform: scale(1.08);
 }
 
@@ -462,12 +464,12 @@
 /* --- Panneau des membres (à droite, façon Discord) ---------------------- */
 
 .chat-members {
-	position: relative; /* repère du bouton fermer (petit écran) */
-	display: flex;
+	position: relative; /* repère du bouton fermer */
+	display: none; /* affiché par « is-members-open » (réglage « panneau des membres par défaut ») */
 	flex-direction: column;
 	width: 240px;
 	flex-shrink: 0;
-	background-color: var(--color-grey-light);
+	background-color: var(--color-surface);
 	border-radius: 20px;
 	overflow: hidden;
 }
@@ -480,7 +482,7 @@
 
 .chat-members-group h3 {
 	margin: 10px 5px 6px;
-	font-size: 12px;
+	font-size: calc(12px * var(--text-scale));
 	font-weight: bold;
 	letter-spacing: 0.04em;
 	text-transform: uppercase;
@@ -494,16 +496,16 @@
 }
 
 .chat-member-item {
-	margin-bottom: 4px;
+	margin-bottom: var(--density-list-gap);
 	border-radius: 10px;
-	background-color: var(--color-white);
+	background-color: var(--color-surface-item);
 }
 
 .chat-member {
 	display: flex;
 	align-items: center;
 	gap: 10px;
-	padding: 6px 8px;
+	padding: var(--density-member-padding);
 }
 
 /* Comme sur Discord : les membres hors ligne sont estompés */
@@ -523,13 +525,13 @@
 	border: none;
 	border-radius: 50%;
 	background: transparent;
-	color: var(--color-blue-dark);
+	color: var(--color-text);
 	cursor: pointer;
 }
 
 .chat-member-menu-button:hover,
 .chat-member-menu-button[aria-expanded='true'] {
-	background-color: var(--color-grey-light);
+	background-color: var(--color-surface);
 }
 
 .chat-member-menu {
@@ -544,10 +546,10 @@
 	padding: 6px 8px;
 	border: none;
 	border-radius: 8px;
-	background-color: var(--color-grey-light);
-	color: var(--color-blue-dark);
+	background-color: var(--color-surface);
+	color: var(--color-text);
 	font-family: inherit;
-	font-size: 13px;
+	font-size: calc(13px * var(--text-scale));
 	cursor: pointer;
 }
 
@@ -562,25 +564,25 @@
 	flex-direction: column;
 	gap: 6px;
 	padding: 10px;
-	border-top: 1px solid var(--color-grey-border);
+	border-top: 1px solid var(--color-border);
 }
 
 .chat-members-footer p {
 	margin: 0;
-	font-size: 14px;
+	font-size: calc(14px * var(--text-scale));
 }
 
 .chat-members-footer label {
-	font-size: 14px;
+	font-size: calc(14px * var(--text-scale));
 	font-weight: bold;
 }
 
 .chat-members-footer input {
 	padding: 8px;
-	border: 1px solid var(--color-grey-border);
+	border: 1px solid var(--color-border);
 	border-radius: 8px;
 	font-family: inherit;
-	font-size: 14px;
+	font-size: calc(14px * var(--text-scale));
 }
 
 .chat-members-action,
@@ -589,10 +591,10 @@
 	padding: 8px 12px;
 	border: none;
 	border-radius: 8px;
-	background-color: var(--color-blue-dark);
+	background-color: var(--color-primary);
 	color: var(--color-white);
 	font-family: inherit;
-	font-size: 14px;
+	font-size: calc(14px * var(--text-scale));
 	cursor: pointer;
 }
 
@@ -611,8 +613,8 @@
 }
 
 .chat-members-confirm-actions button.is-secondary {
-	background-color: var(--color-white);
-	color: var(--color-blue-dark);
+	background-color: var(--color-surface-item);
+	color: var(--color-text);
 }
 
 .chat-members-confirm-actions button:disabled {
@@ -629,9 +631,9 @@
 	margin: 10px 10px 0;
 	padding: 8px 10px;
 	border-radius: 10px;
-	background-color: var(--color-white);
+	background-color: var(--color-surface-item);
 	border-left: 4px solid var(--color-red);
-	font-size: 14px;
+	font-size: calc(14px * var(--text-scale));
 }
 
 .chat-member-avatar {
@@ -643,7 +645,7 @@
 	width: 34px;
 	height: 34px;
 	border-radius: 50%;
-	background-color: var(--color-blue-dark);
+	background-color: var(--color-primary);
 	color: var(--color-white);
 	font-weight: bold;
 }
@@ -655,9 +657,9 @@
 	width: 12px;
 	height: 12px;
 	box-sizing: border-box;
-	border: 2px solid var(--color-white);
+	border: 2px solid var(--color-surface-item);
 	border-radius: 50%;
-	background-color: var(--color-grey-border);
+	background-color: var(--color-border);
 }
 
 .chat-member-dot.is-online {
@@ -677,7 +679,7 @@
 }
 
 .chat-member-me {
-	font-size: 13px;
+	font-size: calc(13px * var(--text-scale));
 	opacity: 0.7;
 }
 
@@ -687,22 +689,26 @@
 	border-radius: 8px;
 	background-color: var(--color-red);
 	color: var(--color-white);
-	font-size: 11px;
+	font-size: calc(11px * var(--text-scale));
 	font-weight: bold;
 }
 
 .chat-members-note {
 	margin: 10px 5px 0;
-	font-size: 13px;
+	font-size: calc(13px * var(--text-scale));
 	font-style: italic;
 	opacity: 0.8;
 }
 
+.chat-body.is-members-open .chat-members {
+	display: flex;
+}
+
 /* Boutons « membres » (bandeau de la conversation) et « fermer » (panneau) :
-   seulement sur petit écran, le panneau étant toujours visible sur grand écran. */
+   le panneau s'affiche ou se masque à la demande, sur tous les écrans. */
 .chat-members-toggle,
 .chat-members-close {
-	display: none;
+	display: flex;
 	position: absolute;
 	top: 5px; /* centré dans le bandeau rouge */
 	right: 4px;
@@ -724,26 +730,11 @@
 	outline-offset: -3px;
 }
 
-/* Tablette : deux colonnes ; le panneau des membres s'ouvre à la demande. */
-@media (max-width: 1024px) {
-	.chat-members {
-		display: none;
-	}
-
-	.chat-body.is-members-open .chat-members {
-		display: flex;
-	}
-
-	.chat-members-toggle,
-	.chat-members-close {
-		display: flex;
-	}
-
-	.chat-main h2,
-	.chat-members h2 {
-		padding-right: 56px;
-		padding-left: 56px;
-	}
+/* Le bandeau laisse la place au bouton « membres » à droite. */
+.chat-main h2,
+.chat-members h2 {
+	padding-right: 56px;
+	padding-left: 56px;
 }
 
 /* Bouton retour vers la liste : seulement sur mobile */

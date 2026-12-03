@@ -1,0 +1,375 @@
+/* ==========================================================================
+   Paramètres : interrupteur de thème, bouton d'ouverture et fenêtre modale.
+   Couleurs : variables de src/styles/tokens.css (elles changent avec le thème).
+   Classes préfixées « settings- » / « theme-switch » : le CSS de chaque module
+   est chargé partout avec Vite.
+   ========================================================================== */
+
+/* --- Interrupteur clair / sombre (dans le header) ------------------------ */
+
+.theme-switch {
+	position: relative;
+	flex-shrink: 0;
+	width: 48px;
+	height: 28px;
+	padding: 0;
+	box-sizing: border-box;
+	border: 2px solid rgba(255, 255, 255, 0.55);
+	border-radius: 14px;
+	background-color: rgba(255, 255, 255, 0.15);
+	cursor: pointer;
+}
+
+.theme-switch-knob {
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	display: grid;
+	place-items: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	background-color: var(--color-white);
+	color: var(--color-blue-dark);
+	transition: transform 0.2s ease;
+}
+
+.theme-switch.is-dark .theme-switch-knob {
+	transform: translateX(20px);
+}
+
+.theme-switch-icon {
+	grid-area: 1 / 1;
+	transition: opacity 0.2s ease;
+}
+
+.theme-switch-icon.is-moon,
+.theme-switch.is-dark .theme-switch-icon.is-sun {
+	opacity: 0;
+}
+
+.theme-switch.is-dark .theme-switch-icon.is-moon {
+	opacity: 1;
+}
+
+/* --- Bouton « Paramètres » (dans le header) ------------------------------ */
+
+.settings-open {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	width: 40px;
+	height: 40px;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--color-white);
+	cursor: pointer;
+}
+
+.settings-open:hover,
+.settings-open[aria-expanded='true'] {
+	background-color: rgba(255, 255, 255, 0.15);
+}
+
+.theme-switch:focus-visible,
+.settings-open:focus-visible {
+	outline: 3px solid var(--color-white);
+	outline-offset: 3px;
+}
+
+/* --- Fenêtre modale ------------------------------------------------------- */
+
+/* Couvre toute la page ; le fond est flouté pour garder le chat visible derrière. */
+.settings-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 100;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+	box-sizing: border-box;
+	background-color: var(--color-overlay);
+	-webkit-backdrop-filter: blur(6px);
+	backdrop-filter: blur(6px);
+	font-family: var(--font-family);
+}
+
+.settings-dialog {
+	display: flex;
+	flex-direction: column;
+	width: min(520px, 100%);
+	max-height: 100%;
+	background-color: var(--color-surface);
+	color: var(--color-text);
+	border-radius: 20px;
+	box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+	overflow: hidden;
+}
+
+/* Bandeau rouge, comme les titres des colonnes du chat */
+.settings-header {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: space-between;
+	padding: 4px 6px 4px 20px;
+	background-color: var(--color-red);
+	color: var(--color-white);
+}
+
+.settings-header h2 {
+	margin: 0;
+	font-size: 20px;
+}
+
+.settings-close {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+
+.settings-close:focus-visible {
+	outline: 3px solid var(--color-white);
+	outline-offset: -3px;
+}
+
+.settings-body {
+	flex: 1;
+	min-height: 0;
+	padding: 8px 20px 16px;
+	overflow-y: auto;
+}
+
+.settings-section h3 {
+	margin: 18px 0 8px;
+	font-size: 14px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--color-text-accent);
+}
+
+.settings-hint {
+	display: block;
+	margin: 2px 0 0;
+	font-size: 13px;
+	color: var(--color-text-muted);
+}
+
+/* Choix exclusifs en segments */
+.settings-group {
+	margin: 0 0 14px;
+	padding: 0;
+	border: none;
+}
+
+.settings-group legend {
+	padding: 0;
+	margin-bottom: 6px;
+	font-weight: bold;
+}
+
+.settings-group .settings-hint {
+	margin: -2px 0 6px;
+}
+
+.settings-segments {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.settings-segment {
+	position: relative;
+	flex: 1;
+	min-width: 90px;
+}
+
+.settings-segment input {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	opacity: 0;
+	cursor: pointer;
+}
+
+.settings-segment span {
+	display: block;
+	padding: 10px;
+	border: 1px solid var(--color-border);
+	border-radius: 10px;
+	background-color: var(--color-surface-item);
+	color: var(--color-text);
+	font-size: 15px;
+	text-align: center;
+}
+
+.settings-segment:hover input:not(:checked) + span {
+	background-color: var(--color-surface-item-hover);
+}
+
+.settings-segment input:checked + span {
+	border-color: var(--color-primary);
+	background-color: var(--color-primary);
+	color: var(--color-white);
+	font-weight: bold;
+}
+
+.settings-segment input:focus-visible + span {
+	outline: 3px solid var(--color-focus);
+	outline-offset: 2px;
+}
+
+/* Lignes avec interrupteur */
+.settings-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	padding: 10px 0;
+}
+
+.settings-row-text {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+	cursor: pointer;
+}
+
+.settings-row-label {
+	font-weight: bold;
+}
+
+.settings-switch {
+	-webkit-appearance: none;
+	appearance: none;
+	position: relative;
+	flex-shrink: 0;
+	width: 46px;
+	height: 26px;
+	margin: 0;
+	border-radius: 13px;
+	background-color: var(--color-border);
+	cursor: pointer;
+	transition: background-color 0.2s ease;
+}
+
+.settings-switch::after {
+	content: '';
+	position: absolute;
+	top: 3px;
+	left: 3px;
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	background-color: var(--color-white);
+	transition: transform 0.2s ease;
+}
+
+.settings-switch:checked {
+	background-color: var(--color-primary);
+}
+
+.settings-switch:checked::after {
+	transform: translateX(20px);
+}
+
+.settings-switch:focus-visible {
+	outline: 3px solid var(--color-focus);
+	outline-offset: 2px;
+}
+
+.settings-status {
+	margin: 0;
+	font-size: 13px;
+	color: var(--color-text-accent);
+}
+
+.settings-status:empty {
+	display: none;
+}
+
+/* Pied de la fenêtre */
+.settings-footer {
+	display: flex;
+	flex-shrink: 0;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 12px 20px;
+	border-top: 1px solid var(--color-border);
+}
+
+.settings-footer button {
+	min-height: 40px;
+	padding: 8px 18px;
+	border: none;
+	border-radius: 10px;
+	font-family: inherit;
+	font-size: 15px;
+	cursor: pointer;
+}
+
+.settings-reset {
+	background-color: var(--color-surface-item);
+	color: var(--color-text);
+}
+
+.settings-done {
+	background-color: var(--color-primary);
+	color: var(--color-white);
+}
+
+.settings-done:hover {
+	background-color: var(--color-primary-hover);
+}
+
+.settings-footer button:focus-visible {
+	outline: 3px solid var(--color-focus);
+	outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+	.settings-overlay {
+		padding: 8px;
+	}
+
+	.settings-segment {
+		min-width: 80px;
+	}
+}
+
+.settings-test {
+	margin-top: 8px;
+	padding: 8px 14px;
+	border: 1px solid var(--color-border);
+	border-radius: 10px;
+	background-color: var(--color-surface-item);
+	color: var(--color-text);
+	font-family: inherit;
+	font-size: 14px;
+	cursor: pointer;
+}
+
+.settings-test:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.settings-test:focus-visible {
+	outline: 3px solid var(--color-focus);
+	outline-offset: 2px;
+}

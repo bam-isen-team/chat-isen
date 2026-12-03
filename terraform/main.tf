@@ -116,6 +116,24 @@ resource "google_sql_user" "app" {
   type     = "CLOUD_IAM_SERVICE_ACCOUNT"
 }
 
+# Shared Pub/Sub broker for backend replicas in the VPC.
+resource "google_redis_instance" "realtime" {
+  name               = "${var.app_name}-realtime"
+  display_name       = "${var.app_name} realtime event bus"
+  region             = var.region
+  tier               = "BASIC"
+  memory_size_gb     = 1
+  redis_version      = "REDIS_7_0"
+  connect_mode       = "PRIVATE_SERVICE_ACCESS"
+  authorized_network = google_compute_network.vpc.id
+  labels             = var.labels
+
+  depends_on = [
+    google_project_service.apis,
+    google_service_networking_connection.private_vpc_connection,
+  ]
+}
+
 resource "google_storage_bucket" "uploads" {
   name                        = "${var.project_id}-${var.app_name}-files"
   location                    = var.region
@@ -180,8 +198,21 @@ resource "google_secret_manager_secret" "database_url" {
   }
 }
 
+resource "google_secret_manager_secret" "redis_url" {
+  secret_id = "${var.app_name}-redis-url"
+  replication {
+    auto {}
+  }
+}
+
 resource "google_secret_manager_secret_iam_member" "database_url_accessor" {
   secret_id = google_secret_manager_secret.database_url.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "redis_url_accessor" {
+  secret_id = google_secret_manager_secret.redis_url.id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.backend.email}"
 }
@@ -241,6 +272,7 @@ resource "google_compute_instance" "backend" {
       database_secret = google_secret_manager_secret.database_url.secret_id
       jwt_secret      = google_secret_manager_secret.jwt_secret.secret_id
       cors_secret     = google_secret_manager_secret.cors_origins.secret_id
+      redis_secret    = google_secret_manager_secret.redis_url.secret_id
     }), "\r\n", "\n")
     enable-oslogin = "TRUE"
   }
@@ -251,6 +283,7 @@ resource "google_compute_instance" "backend" {
     google_project_iam_member.backend_cloudsql_instance_user,
     google_sql_user.app,
     google_secret_manager_secret_iam_member.database_url_accessor,
+    google_secret_manager_secret_iam_member.redis_url_accessor,
     google_secret_manager_secret_iam_member.jwt_accessor,
     google_secret_manager_secret_iam_member.cors_origins_accessor,
   ]

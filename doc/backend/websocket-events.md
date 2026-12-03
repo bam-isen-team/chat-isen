@@ -71,10 +71,10 @@ closing one tab does not mark the user offline while another remains open:
 { "type": "presence:update", "user_id": "8e25f37a-782b-4fa2-9b57-37c3a45e8171", "status": "online" }
 ```
 
-The connection counter and event bus are in memory. Presence and realtime
-events are therefore scoped to one backend process; deploy one instance or
-replace these stores with shared infrastructure before running multiple
-instances.
+The connection counter is in memory. Presence snapshots and online/offline
+updates therefore cover sockets connected to the same backend instance only.
+Redis relays messaging events across instances when configured, but presence
+remains local because each instance only knows its own connection count.
 
 Clients can join another room while connected with:
 
@@ -87,6 +87,28 @@ The server checks current membership before confirming the subscription:
 ```json
 { "type": "conversation:subscribed", "conversation_id": "<uuid>" }
 ```
+
+## Redis and cross-instance delivery
+
+Set `REDIS_URL` on each backend instance to relay realtime events between
+instances. Each instance uses separate Redis publisher and Pub/Sub subscriber
+connections and subscribes to the shared `chat-isen:events` channel. The relay
+covers new messages, delivery and read receipts, conversation creation,
+updates and removals, and typing updates. Events include their originating
+instance ID so that an instance ignores its own Redis echo. Each receiving
+instance checks the event's authorized recipients; message, receipt and typing
+events also require the local socket to be subscribed to the conversation.
+
+Redis is optional. When `REDIS_URL` is unset, realtime delivery is limited to
+the local instance. A Redis connection or subscription failure does not stop
+the HTTP or WebSocket service; background tasks retry the connection. The
+`GET /health/redis` endpoint returns `200` only when both Redis connections are
+available and returns `503` when Redis is disabled, connecting or unavailable.
+
+Redis Pub/Sub is best-effort and does not retain events for disconnected
+instances. Messages are persisted in PostgreSQL and can be fetched through the
+HTTP catch-up endpoint below. Receipt markers are also persisted, while typing
+updates are temporary and can be missed during a disconnect or Redis outage.
 
 ## Conversation changes
 
@@ -154,7 +176,8 @@ REST and WebSocket message creation use the same messaging use case. It
 validates membership, commits the message and conversation activity together,
 then publishes a `MessageCreated` event. The WebSocket gateway sends it only to
 connected users who are both subscribed to that conversation and were
-participants when the message was committed.
+participants when the message was committed. With Redis configured, eligible
+connections on other backend instances receive the same event.
 
 Send a message with:
 
@@ -216,7 +239,9 @@ message with:
 The server stores per-participant delivery and read message markers and their
 timestamps. A read acknowledgement also advances delivery. Markers only move
 forward in conversation order; duplicate and older acknowledgements are
-idempotent. The server broadcasts the updated marker to authorized participants:
+idempotent. The server broadcasts the updated marker to authorized participants
+on this instance and, when Redis is configured, to authorized connections on
+other instances:
 
 ```json
 {
@@ -231,6 +256,34 @@ idempotent. The server broadcasts the updated marker to authorized participants:
 
 The delivery event has the same fields, with `type: "message:delivered"` and
 `delivered_at` in place of `read_at`.
+
+## Typing indicators
+
+Clients can send a temporary typing state for a conversation:
+
+```json
+{
+  "type": "typing",
+  "conversation_id": "<uuid>",
+  "is_typing": true
+}
+```
+
+Send `is_typing: false` when typing stops. The server checks the current token
+version and conversation membership for every update, then sends it to the
+other participants:
+
+```json
+{
+  "type": "typing",
+  "conversation_id": "<uuid>",
+  "user_id": "<uuid>",
+  "is_typing": true
+}
+```
+
+Typing state is not saved. When Redis is configured it is relayed to other
+instances, but it can be missed while a client or instance is disconnected.
 
 ## Catch-up after reconnect
 
@@ -249,7 +302,9 @@ initial page from `GET /conversations/<conversation-id>/messages?limit=50` and
 store the ID of its newest message.
 
 Run the same catch-up after receiving `resync_required`, which indicates that
-the in-process event buffer dropped events while a connection was slow.
+the in-process event buffer dropped events while a connection was slow. Also
+run catch-up after reconnecting from a Redis outage: Pub/Sub does not replay
+events published while an instance was disconnected.
 
 ## Errors and keepalive
 

@@ -208,6 +208,14 @@ enum WsClientFrame {
         /// Conversation UUID to subscribe to.
         conversation_id: Uuid,
     },
+    /// Broadcast the authenticated participant's temporary typing state.
+    #[serde(rename = "typing")]
+    Typing {
+        /// Conversation UUID being viewed.
+        conversation_id: Uuid,
+        /// True when typing starts and false when it stops.
+        is_typing: bool,
+    },
     /// Acknowledge receipt of a message.
     #[serde(rename = "message:delivered")]
     MessageDelivered {
@@ -249,6 +257,16 @@ enum WsServerFrame {
     /// The user no longer belongs to a conversation.
     #[serde(rename = "conversation:removed")]
     ConversationRemoved { conversation_id: Uuid },
+    /// A conversation participant started or stopped typing.
+    #[serde(rename = "typing")]
+    Typing {
+        /// Conversation UUID being viewed.
+        conversation_id: Uuid,
+        /// Participant whose typing state changed.
+        user_id: Uuid,
+        /// Whether the participant is still typing.
+        is_typing: bool,
+    },
     /// Message committed to a conversation the client is subscribed to.
     #[serde(rename = "message:new")]
     MessageNew {
@@ -568,6 +586,24 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
                             break;
                         }
                     }
+                    Ok(MessagingEvent::TypingUpdated(event))
+                        if subscribed_conversations.contains(&event.conversation_id)
+                            && event.recipient_ids.contains(&identity.user_id) =>
+                    {
+                        if send_server_frame(
+                            &mut socket,
+                            &WsServerFrame::Typing {
+                                conversation_id: event.conversation_id,
+                                user_id: event.user_id,
+                                is_typing: event.is_typing,
+                            },
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(MessagingEvent::PresenceUpdated(event))
                         if event.recipient_ids.contains(&identity.user_id) =>
                     {
@@ -721,6 +757,22 @@ async fn handle_client_frame(
                 }
             }
         }
+        WsClientFrame::Typing {
+            conversation_id,
+            is_typing,
+        } => {
+            if let Err(error) =
+                service::publish_typing(state, identity, conversation_id, is_typing).await
+            {
+                let _ = send_server_frame(
+                    socket,
+                    &WsServerFrame::Error {
+                        code: app_error_code(&error),
+                    },
+                )
+                .await;
+            }
+        }
         WsClientFrame::MessageDelivered {
             conversation_id,
             message_id,
@@ -856,4 +908,52 @@ async fn validate_identity(state: &AppState, identity: AuthIdentity) -> Result<(
 /// Hash ticket values before using them as keys in the in-memory ticket map.
 fn ticket_digest(ticket: &str) -> [u8; 32] {
     Sha256::digest(ticket.as_bytes()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WsClientFrame, WsServerFrame};
+    use rstest::rstest;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[rstest]
+    fn parses_a_typing_command() {
+        let conversation_id = Uuid::from_u128(17);
+        let frame = serde_json::from_value::<WsClientFrame>(json!({
+            "type": "typing",
+            "conversation_id": conversation_id,
+            "is_typing": true
+        }))
+        .expect("valid typing command");
+
+        assert!(matches!(
+            frame,
+            WsClientFrame::Typing {
+                conversation_id: actual_id,
+                is_typing: true
+            } if actual_id == conversation_id
+        ));
+    }
+
+    #[rstest]
+    fn serializes_a_typing_update_with_the_websocket_protocol_shape() {
+        let conversation_id = Uuid::from_u128(17);
+        let user_id = Uuid::from_u128(23);
+        let frame = WsServerFrame::Typing {
+            conversation_id,
+            user_id,
+            is_typing: false,
+        };
+
+        assert_eq!(
+            serde_json::to_value(frame).expect("serializable typing event"),
+            json!({
+                "type": "typing",
+                "conversation_id": conversation_id,
+                "user_id": user_id,
+                "is_typing": false
+            })
+        );
+    }
 }

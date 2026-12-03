@@ -23,6 +23,7 @@ use crate::state::AppState;
     ),
     paths(
         health,
+        redis_health,
         crate::auth::handlers::register,
         crate::auth::handlers::login,
         crate::auth::handlers::refresh,
@@ -161,6 +162,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/health/redis", get(redis_health))
         .route("/ws", get(crate::websocket::websocket_upgrade))
         .merge(limited_auth_routes)
         .merge(current_user_route)
@@ -203,9 +205,27 @@ async fn health(State(state): State<AppState>) -> StatusCode {
     StatusCode::OK
 }
 
+/// Report whether the optional Redis connection is currently available.
+#[utoipa::path(
+    get,
+    path = "/health/redis",
+    tag = "System",
+    responses(
+        (status = 200, description = "Redis is connected"),
+        (status = 503, description = "Redis is disabled, connecting, or unavailable")
+    )
+)]
+async fn redis_health(State(state): State<AppState>) -> StatusCode {
+    if state.redis.is_available() {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::build_router;
+    use super::{ApiDoc, build_router};
     use crate::{config::Config, state::AppState};
     use axum::{
         Router,
@@ -217,6 +237,7 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use tower::ServiceExt;
+    use utoipa::OpenApi;
 
     /// Build the router with a lazy, deliberately unreachable database pool.
     fn test_router() -> Router {
@@ -295,5 +316,28 @@ mod tests {
                 .expect("router response");
             assert_eq!(logout.status(), StatusCode::NO_CONTENT);
         }
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn redis_health_is_unavailable_when_redis_is_not_configured() {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/health/redis")
+                    .body(Body::empty())
+                    .expect("build Redis health request"),
+            )
+            .await
+            .expect("Redis health response");
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[rstest]
+    fn redis_health_route_is_documented_in_openapi() {
+        let openapi = ApiDoc::openapi();
+
+        assert!(openapi.paths.paths.contains_key("/health/redis"));
     }
 }

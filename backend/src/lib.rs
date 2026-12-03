@@ -11,6 +11,8 @@ pub mod config;
 pub mod error;
 /// Conversation, participant, and message endpoints.
 pub mod messaging;
+/// Redis connection lifecycle and availability state.
+pub mod redis_bus;
 /// HTTP route construction and health checks.
 pub mod routes;
 /// State shared by request handlers.

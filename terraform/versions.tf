@@ -42,6 +42,7 @@ locals {
     "firebase.googleapis.com",
     "firebasehosting.googleapis.com",
     "iam.googleapis.com",
+    "iap.googleapis.com",
   ])
 }
 

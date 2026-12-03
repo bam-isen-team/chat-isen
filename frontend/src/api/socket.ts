@@ -9,7 +9,35 @@
  */
 import { type Conversation, createWsTicket, type Message, UnauthorizedError, websocketUrl } from './client';
 
+/**
+ * Trames d'appel audio/vidéo : contrat PROPOSÉ au backend (issue #19), pas
+ * encore livré. Voir src/calls/wsSignaling.ts.
+ */
+export type CallFrame =
+	| { type: 'call:created'; call_id: string; conversation_id: string }
+	| {
+		type: 'call:incoming';
+		call_id: string;
+		conversation_id: string;
+		caller_id: string;
+		call_type: 'voice' | 'video';
+	}
+	| { type: 'call:joined'; call_id: string; participants: string[] }
+	| { type: 'call:participant_joined'; call_id: string; user_id: string }
+	| { type: 'call:participant_left'; call_id: string; user_id: string }
+	| { type: 'call:rejected'; call_id: string; user_id: string }
+	| { type: 'call:ended'; call_id: string; reason: string }
+	| {
+		type: 'call:signal';
+		call_id: string;
+		from_user_id: string;
+		kind: 'offer' | 'answer' | 'ice';
+		sdp?: string;
+		candidate?: RTCIceCandidateInit;
+	};
+
 export type ServerFrame =
+	| CallFrame
 	| { type: 'connection:ready' }
 	| { type: 'conversations:subscribed'; conversation_ids: string[] }
 	| { type: 'conversation:subscribed'; conversation_id: string }
@@ -42,7 +70,19 @@ export type ClientFrame =
 	| { type: 'message:send'; conversation_id: string; content: string }
 	| { type: 'conversation:subscribe'; conversation_id: string }
 	| { type: 'message:delivered'; conversation_id: string; message_id: string }
-	| { type: 'message:read'; conversation_id: string; message_id: string };
+	| { type: 'message:read'; conversation_id: string; message_id: string }
+	| { type: 'call:invite'; conversation_id: string; call_type: 'voice' | 'video' }
+	| { type: 'call:accept'; call_id: string }
+	| { type: 'call:reject'; call_id: string }
+	| { type: 'call:hangup'; call_id: string }
+	| {
+		type: 'call:signal';
+		call_id: string;
+		to_user_id: string;
+		kind: 'offer' | 'answer' | 'ice';
+		sdp?: string;
+		candidate?: RTCIceCandidateInit;
+	};
 
 export type SocketStatus = 'connecting' | 'open' | 'closed';
 

@@ -294,3 +294,13 @@ export function websocketUrl(): string {
 	base.search = '';
 	return base.toString();
 }
+
+/** Serveurs ICE (STUN/TURN) pour les appels ; identifiants TURN temporaires (route à confirmer côté backend). */
+export interface IceServersResponse {
+	ice_servers: { urls: string | string[]; username?: string; credential?: string }[];
+	ttl?: number;
+}
+
+export function getIceServers() {
+	return apiFetch<IceServersResponse>('/calls/ice-servers');
+}

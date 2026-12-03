@@ -737,6 +737,12 @@
 	padding-left: 56px;
 }
 
+/* ... et, dans la conversation, aux deux boutons d'appel (2 × 44 px) en plus. */
+.chat-main h2 {
+	padding-right: 144px;
+	padding-left: 144px;
+}
+
 /* Bouton retour vers la liste : seulement sur mobile */
 .chat-back {
 	display: none;
@@ -781,10 +787,10 @@
 		min-height: 44px;
 	}
 
-	/* Laisse la place au bouton retour dans le bandeau */
+	/* Laisse la place au bouton retour (gauche) et aux boutons d'appel et membres (droite) */
 	.chat-main h2 {
 		padding-left: 56px;
-		padding-right: 56px;
+		padding-right: 144px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

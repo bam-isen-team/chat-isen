@@ -9,7 +9,9 @@ export default defineConfig({
 			prerender: {
 				enabled: true,
 				renderTarget: '#app',
-				additionalPrerenderRoutes: ['/404'],
+				// Chaque page doit avoir son propre HTML pré-rendu : sinon l'hébergeur
+				// sert celui du login (voir src/index.tsx).
+				additionalPrerenderRoutes: ['/404', '/chat'],
 				previewMiddlewareEnabled: true,
 				previewMiddlewareFallback: '/404',
 			},

@@ -202,6 +202,7 @@ mod tests {
         http::{Request, StatusCode, header},
     };
     use deadpool_postgres::{Manager, Pool};
+    use rstest::rstest;
     use serde_json::json;
     use std::sync::Arc;
     use tower::ServiceExt;
@@ -224,6 +225,7 @@ mod tests {
     }
 
     /// Ensure registration is rate limited while the idempotent logout route is not.
+    #[rstest]
     #[tokio::test]
     async fn register_is_throttled_and_logout_is_not() {
         let app = test_router();

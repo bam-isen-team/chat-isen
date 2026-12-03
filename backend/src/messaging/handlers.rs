@@ -1036,9 +1036,10 @@ pub(super) fn db_error(error: impl std::fmt::Display, action: &str) -> AppError 
 #[cfg(test)]
 mod tests {
     use super::{GROUP_NAME_MAX, normalize_group_name};
+    use rstest::rstest;
 
-    #[test]
     /// Whitespace-only group names are treated as absent and other names are trimmed.
+    #[rstest]
     fn group_name_is_optional_and_trimmed() {
         assert_eq!(normalize_group_name(None).unwrap(), None);
         assert_eq!(
@@ -1050,10 +1051,14 @@ mod tests {
         assert_eq!(normalize_group_name(Some("   ".into())).unwrap(), None);
     }
 
-    #[test]
     /// Accept names up to the database limit and reject longer names.
-    fn group_name_obeys_the_schema_limit() {
-        assert!(normalize_group_name(Some("x".repeat(GROUP_NAME_MAX))).is_ok());
-        assert!(normalize_group_name(Some("x".repeat(GROUP_NAME_MAX + 1))).is_err());
+    #[rstest]
+    #[case::at_limit(GROUP_NAME_MAX, true)]
+    #[case::above_limit(GROUP_NAME_MAX + 1, false)]
+    fn group_name_obeys_the_schema_limit(#[case] length: usize, #[case] is_valid: bool) {
+        assert_eq!(
+            normalize_group_name(Some("x".repeat(length))).is_ok(),
+            is_valid
+        );
     }
 }

@@ -102,6 +102,28 @@ pub(crate) async fn list_user_conversation_ids(
     Ok(rows.iter().map(|row| row.get("conversation_id")).collect())
 }
 
+/// List users who share at least one conversation with the given account.
+pub(crate) async fn list_shared_user_ids(
+    state: &AppState,
+    user_id: Uuid,
+) -> Result<Vec<Uuid>, AppError> {
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| db_error(error, "checking out a database connection"))?;
+    let rows = client
+        .query(
+            "SELECT DISTINCT other.user_id FROM conversation_participants mine \
+             JOIN conversation_participants other ON other.conversation_id = mine.conversation_id \
+             WHERE mine.user_id = $1 AND other.user_id <> $1 ORDER BY other.user_id",
+            &[&user_id],
+        )
+        .await
+        .map_err(|error| db_error(error, "loading shared conversation participants"))?;
+    Ok(rows.iter().map(|row| row.get("user_id")).collect())
+}
+
 /// Confirm that the authenticated user may subscribe to one conversation.
 ///
 /// # Errors

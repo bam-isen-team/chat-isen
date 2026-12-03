@@ -155,7 +155,7 @@ async fn connect_authenticated(
     address: SocketAddr,
     app: &Router,
     token: &str,
-) -> (TestWebSocket, Vec<String>) {
+) -> (TestWebSocket, Vec<String>, Value) {
     let ticket = request_ticket(app, token).await;
     let (mut socket, _) = connect_async(format!("ws://{address}/ws"))
         .await
@@ -175,7 +175,9 @@ async fn connect_authenticated(
         .iter()
         .map(|value| value.as_str().expect("conversation UUID").to_owned())
         .collect();
-    (socket, conversation_ids)
+    let snapshot = receive_json(&mut socket).await;
+    assert_eq!(snapshot["type"], "presence:snapshot");
+    (socket, conversation_ids, snapshot)
 }
 
 /// Receive one JSON text frame from a WebSocket before the test timeout.
@@ -279,12 +281,17 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
         .to_owned();
 
     let (address, server_task) = start_server(app.clone()).await;
-    let (mut alice, alice_rooms) = connect_authenticated(address, &app, &alice_token).await;
-    let (mut bob, bob_rooms) = connect_authenticated(address, &app, &bob_token).await;
-    let (mut mallory, mallory_rooms) = connect_authenticated(address, &app, &mallory_token).await;
+    let (mut alice, alice_rooms, _) = connect_authenticated(address, &app, &alice_token).await;
+    let (mut bob, bob_rooms, _) = connect_authenticated(address, &app, &bob_token).await;
+    let (mut mallory, mallory_rooms, _) =
+        connect_authenticated(address, &app, &mallory_token).await;
     assert!(alice_rooms.contains(&conversation_id));
     assert!(bob_rooms.contains(&conversation_id));
     assert!(!mallory_rooms.contains(&conversation_id));
+    let bob_online = receive_json(&mut alice).await;
+    assert_eq!(bob_online["type"], "presence:update");
+    assert_eq!(bob_online["user_id"], bob_id.to_string());
+    assert_eq!(bob_online["status"], "online");
 
     alice
         .send(Message::Text(
@@ -385,6 +392,10 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
         other => panic!("expected a terminal WebSocket close, got {other:?}"),
     }
     drop(bob);
+    let bob_offline = receive_json(&mut alice).await;
+    assert_eq!(bob_offline["type"], "presence:update");
+    assert_eq!(bob_offline["user_id"], bob_id.to_string());
+    assert_eq!(bob_offline["status"], "offline");
     for content in ["missed message one", "missed message two"] {
         alice
             .send(Message::Text(
@@ -401,7 +412,7 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
         assert_eq!(receive_json(&mut alice).await["type"], "message:new");
     }
 
-    let (mut bob, bob_rooms) = connect_authenticated(address, &app, &bob_token).await;
+    let (mut bob, bob_rooms, _) = connect_authenticated(address, &app, &bob_token).await;
     assert!(bob_rooms.contains(&conversation_id));
     let first_page = app
         .clone()
@@ -456,4 +467,207 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
         .expect("close Mallory socket");
     server_task.abort();
     cleanup(&pool, &[alice_id, bob_id, mallory_id]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and migrations 001 through 003"]
+/// Verify conversation event fanout and exclude users outside the affected group.
+async fn conversation_events_reach_only_current_and_affected_members() {
+    let (app, pool) = database_test_app();
+    let (alice_id, alice_token) = create_user(&pool).await;
+    let (bob_id, bob_token) = create_user(&pool).await;
+    let (mallory_id, mallory_token) = create_user(&pool).await;
+    let (dave_id, dave_token) = create_user(&pool).await;
+    let created = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/conversations/groups",
+            &alice_token,
+            json!({"name":"Realtime group", "participant_ids":[bob_id]}),
+        ))
+        .await
+        .expect("create group");
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let conversation_id = response_json(created).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (address, server_task) = start_server(app.clone()).await;
+    let (mut alice, _, alice_snapshot) = connect_authenticated(address, &app, &alice_token).await;
+    assert_eq!(alice_snapshot["online_user_ids"], json!([]));
+    let (mut bob, _, bob_snapshot) = connect_authenticated(address, &app, &bob_token).await;
+    assert_eq!(
+        bob_snapshot["online_user_ids"],
+        json!([alice_id.to_string()])
+    );
+    let bob_online = receive_json(&mut alice).await;
+    assert_eq!(bob_online["type"], "presence:update");
+    assert_eq!(bob_online["user_id"], bob_id.to_string());
+    assert_eq!(bob_online["status"], "online");
+    let (mut mallory, _, mallory_snapshot) =
+        connect_authenticated(address, &app, &mallory_token).await;
+    assert_eq!(mallory_snapshot["online_user_ids"], json!([]));
+    let (mut dave, _, dave_snapshot) = connect_authenticated(address, &app, &dave_token).await;
+    assert_eq!(dave_snapshot["online_user_ids"], json!([]));
+
+    let added = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            &format!("/conversations/{conversation_id}/participants"),
+            &alice_token,
+            json!({"user_id":mallory_id}),
+        ))
+        .await
+        .expect("add participant");
+    assert_eq!(added.status(), StatusCode::NO_CONTENT);
+    let alice_update = receive_json(&mut alice).await;
+    let bob_update = receive_json(&mut bob).await;
+    let mallory_created = receive_json(&mut mallory).await;
+    assert_eq!(alice_update["type"], "conversation:updated");
+    assert_eq!(bob_update["type"], "conversation:updated");
+    assert_eq!(mallory_created["type"], "conversation:created");
+    assert_eq!(mallory_created["conversation"]["id"], conversation_id);
+    assert!(
+        timeout(Duration::from_millis(250), dave.next())
+            .await
+            .is_err()
+    );
+
+    let role = app
+        .clone()
+        .oneshot(json_request(
+            "PATCH",
+            &format!("/conversations/{conversation_id}/participants/{mallory_id}"),
+            &alice_token,
+            json!({"role":"admin"}),
+        ))
+        .await
+        .expect("change role");
+    assert_eq!(role.status(), StatusCode::NO_CONTENT);
+    for socket in [&mut alice, &mut bob, &mut mallory] {
+        let event = receive_json(socket).await;
+        assert_eq!(event["type"], "conversation:updated");
+    }
+    assert!(
+        timeout(Duration::from_millis(250), dave.next())
+            .await
+            .is_err()
+    );
+
+    let removed = app
+        .clone()
+        .oneshot(json_request(
+            "DELETE",
+            &format!("/conversations/{conversation_id}/participants/{mallory_id}"),
+            &alice_token,
+            json!({}),
+        ))
+        .await
+        .expect("remove participant");
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        receive_json(&mut alice).await["type"],
+        "conversation:updated"
+    );
+    assert_eq!(receive_json(&mut bob).await["type"], "conversation:updated");
+    let mallory_removed = receive_json(&mut mallory).await;
+    assert_eq!(mallory_removed["type"], "conversation:removed");
+    assert_eq!(mallory_removed["conversation_id"], conversation_id);
+    assert!(
+        timeout(Duration::from_millis(250), dave.next())
+            .await
+            .is_err()
+    );
+
+    let deleted = app
+        .clone()
+        .oneshot(json_request(
+            "DELETE",
+            &format!("/conversations/{conversation_id}"),
+            &alice_token,
+            json!({}),
+        ))
+        .await
+        .expect("delete group");
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    for socket in [&mut alice, &mut bob] {
+        let event = receive_json(socket).await;
+        assert_eq!(event["type"], "conversation:removed");
+        assert_eq!(event["conversation_id"], conversation_id);
+    }
+    assert!(
+        timeout(Duration::from_millis(250), dave.next())
+            .await
+            .is_err()
+    );
+
+    server_task.abort();
+    cleanup(&pool, &[alice_id, bob_id, mallory_id, dave_id]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and migrations 001 through 003"]
+/// Count sockets per user so a second tab closing does not emit offline.
+async fn presence_waits_for_the_last_socket_to_close() {
+    let (app, pool) = database_test_app();
+    let (alice_id, alice_token) = create_user(&pool).await;
+    let (bob_id, bob_token) = create_user(&pool).await;
+    let direct = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/conversations/direct",
+            &alice_token,
+            json!({"user_id":bob_id}),
+        ))
+        .await
+        .expect("create direct conversation");
+    assert_eq!(direct.status(), StatusCode::OK);
+
+    let (address, server_task) = start_server(app.clone()).await;
+    let (mut alice, _, alice_snapshot) = connect_authenticated(address, &app, &alice_token).await;
+    assert_eq!(alice_snapshot["online_user_ids"], json!([]));
+    let (mut bob_first, _, first_snapshot) = connect_authenticated(address, &app, &bob_token).await;
+    assert_eq!(
+        first_snapshot["online_user_ids"],
+        json!([alice_id.to_string()])
+    );
+    let online = receive_json(&mut alice).await;
+    assert_eq!(online["type"], "presence:update");
+    assert_eq!(online["user_id"], bob_id.to_string());
+    assert_eq!(online["status"], "online");
+    let (mut bob_second, _, second_snapshot) =
+        connect_authenticated(address, &app, &bob_token).await;
+    assert_eq!(
+        second_snapshot["online_user_ids"],
+        json!([alice_id.to_string()])
+    );
+
+    bob_first
+        .send(Message::Close(None))
+        .await
+        .expect("close first Bob socket");
+    assert!(
+        timeout(Duration::from_millis(300), alice.next())
+            .await
+            .is_err()
+    );
+    bob_second
+        .send(Message::Close(None))
+        .await
+        .expect("close second Bob socket");
+    let offline = receive_json(&mut alice).await;
+    assert_eq!(offline["type"], "presence:update");
+    assert_eq!(offline["user_id"], bob_id.to_string());
+    assert_eq!(offline["status"], "offline");
+
+    alice
+        .send(Message::Close(None))
+        .await
+        .expect("close Alice socket");
+    server_task.abort();
+    cleanup(&pool, &[alice_id, bob_id]).await;
 }

@@ -11,6 +11,9 @@ use super::{
     service,
 };
 
+// Re-export the API role type so response DTOs and OpenAPI can use this path.
+pub use super::member_role::MemberRole;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -81,7 +84,7 @@ pub struct RenameGroupRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ChangeParticipantRoleRequest {
     /// Requested role, either `admin` or `member`.
-    role: String,
+    role: MemberRole,
 }
 
 /// Conversation metadata visible to one of its participants.
@@ -100,7 +103,7 @@ pub struct ConversationResponse {
     /// Last activity or metadata update time in RFC 3339 format.
     updated_at: String,
     /// Requesting participant's role (`admin` or `member`).
-    role: String,
+    role: MemberRole,
     /// Public profile and membership role for every participant.
     participants: Vec<ConversationParticipantResponse>,
 }
@@ -115,7 +118,7 @@ pub struct ConversationParticipantResponse {
     /// Public display name.
     display_name: String,
     /// Membership role in this conversation.
-    role: String,
+    role: MemberRole,
 }
 
 /// One message in a history page or send response.
@@ -432,7 +435,11 @@ pub(crate) async fn list_conversations(
         )
         .await
         .map_err(|err| db_error(err, "listing conversations"))?;
-    Ok(Json(rows.into_iter().map(conversation_from_row).collect()))
+    let conversations = rows
+        .into_iter()
+        .map(conversation_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(conversations))
 }
 
 /// Retrieve conversation metadata for one of its participants.
@@ -830,10 +837,11 @@ pub(crate) async fn remove_participant(
     if target.is_none() {
         return Err(AppError::Forbidden);
     }
-    if target
+    let target_role = target
         .as_ref()
-        .is_some_and(|row| row.get::<_, String>("role") == "admin")
-    {
+        .map(|row| member_role_from_db(&row.get::<_, String>("role")))
+        .transpose()?;
+    if target_role == Some(MemberRole::Admin) {
         let admins: i64 = transaction
             .query_one(
                 "SELECT count(*) FROM conversation_participants WHERE conversation_id = $1 AND role = 'admin'",
@@ -977,8 +985,10 @@ pub(crate) async fn delete_group(
     let role = transaction.query_opt(
         "SELECT role::text AS role FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2",
         &[&conversation_id, &identity.user_id],
-    ).await.map_err(|err| db_error(err, "checking group deletion permission"))?.map(|row| row.get::<_, String>("role"));
-    if role.as_deref() != Some("admin") {
+    ).await.map_err(|err| db_error(err, "checking group deletion permission"))?
+        .map(|row| member_role_from_db(&row.get::<_, String>("role")))
+        .transpose()?;
+    if role != Some(MemberRole::Admin) {
         return Err(AppError::Forbidden);
     }
     let members = transaction
@@ -1052,7 +1062,10 @@ pub(crate) async fn leave_group(
     let own_role = transaction.query_opt(
         "SELECT role::text AS role FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2",
         &[&conversation_id, &identity.user_id],
-    ).await.map_err(|err| db_error(err, "checking group membership"))?.map(|row| row.get::<_, String>("role")).ok_or(AppError::Forbidden)?;
+    ).await.map_err(|err| db_error(err, "checking group membership"))?
+        .map(|row| member_role_from_db(&row.get::<_, String>("role")))
+        .transpose()?
+        .ok_or(AppError::Forbidden)?;
     let member_count: i64 = transaction
         .query_one(
             "SELECT count(*) FROM conversation_participants WHERE conversation_id = $1",
@@ -1064,7 +1077,7 @@ pub(crate) async fn leave_group(
     let admin_count: i64 = transaction.query_one(
         "SELECT count(*) FROM conversation_participants WHERE conversation_id = $1 AND role = 'admin'", &[&conversation_id],
     ).await.map_err(|err| db_error(err, "counting group administrators"))?.get(0);
-    if own_role == "admin" && admin_count == 1 && member_count > 1 {
+    if own_role == MemberRole::Admin && admin_count == 1 && member_count > 1 {
         return Err(AppError::Validation(
             "promote another member to admin before leaving this group".into(),
         ));
@@ -1135,11 +1148,6 @@ pub(crate) async fn change_participant_role(
     Json(request): Json<ChangeParticipantRoleRequest>,
 ) -> Result<StatusCode, AppError> {
     validate_identity(&state, identity).await?;
-    if request.role != "admin" && request.role != "member" {
-        return Err(AppError::Validation(
-            "role must be 'admin' or 'member'".into(),
-        ));
-    }
     let mut client = state
         .pool
         .get()
@@ -1154,8 +1162,8 @@ pub(crate) async fn change_participant_role(
         "SELECT role::text AS role FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE",
         &[&conversation_id, &user_id],
     ).await.map_err(|err| db_error(err, "checking target group membership"))?.ok_or(AppError::Forbidden)?;
-    let old_role: String = target.get("role");
-    if old_role == "admin" && request.role == "member" {
+    let old_role = member_role_from_db(&target.get::<_, String>("role"))?;
+    if old_role == MemberRole::Admin && request.role == MemberRole::Member {
         let admins: i64 = transaction.query_one(
             "SELECT count(*) FROM conversation_participants WHERE conversation_id = $1 AND role = 'admin'", &[&conversation_id],
         ).await.map_err(|err| db_error(err, "counting group administrators"))?.get(0);
@@ -1167,7 +1175,7 @@ pub(crate) async fn change_participant_role(
     }
     transaction.execute(
         "UPDATE conversation_participants SET role = $3::member_role WHERE conversation_id = $1 AND user_id = $2",
-        &[&conversation_id, &user_id, &request.role],
+        &[&conversation_id, &user_id, &request.role.as_db_value()],
     ).await.map_err(|err| db_error(err, "updating a participant role"))?;
     transaction
         .execute(
@@ -1273,7 +1281,7 @@ pub(super) async fn ensure_participant(
     state: &AppState,
     conversation_id: Uuid,
     user_id: Uuid,
-) -> Result<String, AppError> {
+) -> Result<MemberRole, AppError> {
     let client = state
         .pool
         .get()
@@ -1286,7 +1294,8 @@ pub(super) async fn ensure_participant(
         )
         .await
         .map_err(|err| db_error(err, "checking conversation membership"))?
-        .map(|row| row.get("role"))
+        .map(|row| member_role_from_db(&row.get::<_, String>("role")))
+        .transpose()?
         .ok_or(AppError::Forbidden)
 }
 
@@ -1316,9 +1325,10 @@ async fn require_group_admin_in_transaction(
         )
         .await
         .map_err(|err| db_error(err, "checking group administrator membership"))?
-        .map(|row| row.get::<_, String>("role"))
+        .map(|row| member_role_from_db(&row.get::<_, String>("role")))
+        .transpose()?
         .ok_or(AppError::Forbidden)?;
-    if kind != "group" || role != "admin" {
+    if kind != "group" || role != MemberRole::Admin {
         return Err(AppError::Forbidden);
     }
     Ok(())
@@ -1353,24 +1363,35 @@ async fn load_conversation(
         .await
         .map_err(|err| db_error(err, "loading a conversation"))?
         .ok_or(AppError::Forbidden)?;
-    Ok(conversation_from_row(row))
+    conversation_from_row(row)
 }
 
 /// Convert a PostgreSQL conversation row into the public JSON response shape.
-fn conversation_from_row(row: tokio_postgres::Row) -> ConversationResponse {
+fn conversation_from_row(row: tokio_postgres::Row) -> Result<ConversationResponse, AppError> {
     let created_at: DateTime<Utc> = row.get("created_at");
     let updated_at: DateTime<Utc> = row.get("updated_at");
-    ConversationResponse {
+    let participants = serde_json::from_str(&row.get::<_, String>("participants")).map_err(|error| {
+        tracing::error!(cause = %error, "database returned invalid conversation participant data");
+        AppError::Internal
+    })?;
+    Ok(ConversationResponse {
         id: row.get("id"),
         kind: row.get("kind"),
         name: row.get("name"),
         created_by: row.get("created_by"),
         created_at: created_at.to_rfc3339(),
         updated_at: updated_at.to_rfc3339(),
-        role: row.get("role"),
-        participants: serde_json::from_str(&row.get::<_, String>("participants"))
-            .expect("PostgreSQL builds valid participant JSON"),
-    }
+        role: member_role_from_db(&row.get::<_, String>("role"))?,
+        participants,
+    })
+}
+
+/// Convert a PostgreSQL enum label to its strongly typed Rust representation.
+fn member_role_from_db(value: &str) -> Result<MemberRole, AppError> {
+    MemberRole::from_db_label(value).ok_or_else(|| {
+        tracing::error!(role = value, "database returned an unknown member role");
+        AppError::Internal
+    })
 }
 
 /// Convert a PostgreSQL message row into the public JSON response shape.
@@ -1411,7 +1432,7 @@ pub(super) fn db_error(error: impl std::fmt::Display, action: &str) -> AppError 
 
 #[cfg(test)]
 mod tests {
-    use super::{GROUP_NAME_MAX, normalize_group_name};
+    use super::{GROUP_NAME_MAX, MemberRole, normalize_group_name};
     use rstest::rstest;
 
     /// Whitespace-only group names are treated as absent and other names are trimmed.
@@ -1436,5 +1457,20 @@ mod tests {
             normalize_group_name(Some("x".repeat(length))).is_ok(),
             is_valid
         );
+    }
+
+    /// Keep role JSON labels lowercase and reject values outside the enum.
+    #[rstest]
+    #[case::member(MemberRole::Member, "member")]
+    #[case::admin(MemberRole::Admin, "admin")]
+    fn member_role_uses_database_labels(#[case] role: MemberRole, #[case] label: &str) {
+        let json = serde_json::to_string(&role).expect("serialize member role");
+
+        assert_eq!(json, format!("\"{label}\""));
+        assert_eq!(
+            serde_json::from_str::<MemberRole>(&json).expect("deserialize member role"),
+            role
+        );
+        assert!(serde_json::from_str::<MemberRole>("\"owner\"").is_err());
     }
 }

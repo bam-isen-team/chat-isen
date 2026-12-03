@@ -8,6 +8,8 @@
 pub(crate) mod events;
 /// HTTP handlers and request/response types for conversations and messages.
 pub mod handlers;
+/// Strongly typed participant role shared by API and database handling.
+mod member_role;
 /// PostgreSQL operations used by messaging business operations.
 pub(crate) mod repository;
 /// Business operations shared by HTTP and WebSocket entry points.

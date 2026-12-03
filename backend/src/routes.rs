@@ -61,6 +61,7 @@ use crate::state::AppState;
             crate::messaging::handlers::AddParticipantRequest,
             crate::messaging::handlers::RenameGroupRequest,
             crate::messaging::handlers::ChangeParticipantRoleRequest,
+            crate::messaging::handlers::MemberRole,
             crate::messaging::handlers::MessagesPage,
             crate::messaging::handlers::MessagesSincePage,
             crate::websocket::WsTicketResponse

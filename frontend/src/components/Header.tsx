@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import Logo from '../assets/chat-isen-logo.png';
 import { logout, type User } from '../api/client';
+import { SettingsControls } from '../settings';
 import type { SocketStatus } from '../api/socket';
 import './Header.css';
 
@@ -65,6 +66,8 @@ export function Header({ user, connectionStatus }: Props) {
 			</a>
 
 			<div class="topbar-actions">
+				<SettingsControls />
+
 				<div class="topbar-profile" ref={profileRef}>
 					<button
 						type="button"

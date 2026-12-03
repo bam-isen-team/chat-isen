@@ -1,22 +1,31 @@
 /*
  * Design tokens de ChatISEN.
- * Toutes les couleurs et la police utilisées par les pages sont définies ici,
- * avec exactement les valeurs qui étaient écrites en dur dans les fichiers CSS.
- * Ce fichier ne contient que des variables : il ne change le rendu de rien.
+ * Toutes les couleurs, la police et les espacements variables des pages sont
+ * définis ici. Les valeurs du thème clair sont exactement celles qui étaient
+ * écrites en dur dans les fichiers CSS : le thème sombre ne fait que redéfinir
+ * les mêmes variables (voir « Thème sombre » plus bas), sans surcharger les pages.
+ *
+ * Les attributs data-theme, data-text-size et data-density sont posés sur <html>
+ * par src/settings (script inline de index.html avant le premier rendu, puis
+ * le store des réglages).
  */
 :root {
+	color-scheme: light;
+
+	/* --- Palette brute --------------------------------------------------- */
+
 	/* Bleus ISEN */
 	--color-blue-dark: #003879; /* haut du dégradé, textes, boutons */
 	--color-blue: #0057bb; /* bas du dégradé */
 	--color-blue-hover-login: #004ba0; /* survol du bouton de la page Login */
 	--color-blue-hover-registration: #0056b3; /* survol du bouton de la page Registration */
 
-	/* Rouge ISEN */
-	--color-red: #DB0033; /* titres en bandeau, liens */
+	/* Rouge ISEN : reste le même en sombre pour les bandeaux, badges et boutons de danger */
+	--color-red: #DB0033;
 	--color-error: #9b1c31; /* texte des messages d'erreur (valeur reprise de Login.css) */
 
 	/* Neutres */
-	--color-white: #fff;
+	--color-white: #fff; /* texte sur un fond de couleur (bandeaux, boutons) */
 	--color-black: #000;
 	--color-grey-light: #efefef; /* fond des cartes / formulaires */
 	--color-grey-border: #ccc; /* bordure des champs email / password */
@@ -25,9 +34,82 @@
 	--color-online: #1f9d55;
 	--color-away: #f0b232;
 
+	/* --- Rôles (ce que les pages utilisent) ------------------------------ */
+
+	--color-primary: var(--color-blue-dark); /* boutons, bulles envoyées, avatars */
+	--color-primary-hover: var(--color-blue-hover-login);
+	--color-primary-hover-registration: var(--color-blue-hover-registration);
+	--color-bar: var(--color-blue-dark); /* barre flottante du header */
+	--color-surface: var(--color-grey-light); /* cartes : formulaires, colonnes du chat */
+	--color-surface-item: var(--color-white); /* éléments posés sur une carte */
+	--color-surface-item-hover: var(--color-white); /* survol et élément actif */
+	--color-surface-input: var(--color-white); /* champs de saisie */
+	--color-border: var(--color-grey-border);
+	--color-text: var(--color-blue-dark);
+	--color-text-muted: #4a6285; /* texte secondaire (aides des réglages) */
+	--color-text-input: var(--color-black);
+	--color-text-accent: var(--color-red); /* rouge utilisé comme couleur de texte */
+	--color-focus: var(--color-blue-dark); /* anneaux de focus, repères de survol */
+	--color-overlay: rgba(0, 20, 50, 0.45); /* fond flouté derrière la fenêtre de réglages */
+
 	/* Dégradé de fond des pages */
 	--gradient-page: linear-gradient(var(--color-blue-dark), var(--color-blue));
 
 	/* Typographie */
 	--font-family: 'Jost', sans-serif;
+	--text-scale: 1; /* taille du texte du chat : 0.9 petite, 1 moyenne, 1.15 grande */
+
+	/* Densité des messages : « aéré » (par défaut) ou « compact » */
+	--density-message-gap: 10px;
+	--density-bubble-padding: 10px 15px;
+	--density-bubble-text-margin: 5px 0;
+	--density-list-padding: 10px;
+	--density-list-gap: 5px;
+	--density-member-padding: 6px 8px;
+}
+
+/* --- Taille du texte et densité ------------------------------------------- */
+
+:root[data-text-size='small'] {
+	--text-scale: 0.9;
+}
+
+:root[data-text-size='large'] {
+	--text-scale: 1.15;
+}
+
+:root[data-density='compact'] {
+	--density-message-gap: 4px;
+	--density-bubble-padding: 6px 12px;
+	--density-bubble-text-margin: 1px 0;
+	--density-list-padding: 6px;
+	--density-list-gap: 2px;
+	--density-member-padding: 3px 8px;
+}
+
+/* --- Thème sombre ---------------------------------------------------------- */
+/* Palette : fond #0a1628 → #10284a, cartes #13233b, éléments #1b2e4b (survol et
+   actif #243b5e), champs #0e1a2d, bordures #2b4268, barre #0c1d38, texte #e6edf7. */
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+
+	--color-primary: #0057bb;
+	--color-primary-hover: #1a6ad1;
+	--color-primary-hover-registration: #1a6ad1;
+	--color-bar: #0c1d38;
+	--color-surface: #13233b;
+	--color-surface-item: #1b2e4b;
+	--color-surface-item-hover: #243b5e;
+	--color-surface-input: #0e1a2d;
+	--color-border: #2b4268;
+	--color-text: #e6edf7;
+	--color-text-muted: #a3b2c9;
+	--color-text-input: #e6edf7;
+	--color-text-accent: #ff5c7a;
+	--color-focus: #6aa8ff;
+	--color-error: #ff7d92;
+	--color-overlay: rgba(2, 8, 20, 0.6);
+
+	--gradient-page: linear-gradient(#0a1628, #10284a);
 }

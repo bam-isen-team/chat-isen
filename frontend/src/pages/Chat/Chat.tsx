@@ -28,6 +28,7 @@ import {
 	type User,
 } from '../../api/client';
 import { ChatSocket, type ServerFrame, type SocketStatus } from '../../api/socket';
+import { isInBackground, showMessageNotification, useSettings } from '../../settings';
 
 /** Historique chargé d'une conversation (messages du plus ancien au plus récent). */
 interface Thread {
@@ -131,6 +132,7 @@ function formatTime(iso: string): string {
 export function Chat() {
 	const { route } = useLocation();
 
+	const { settings, loaded: settingsLoaded } = useSettings();
 	const [user, setUser] = useState<User | null>(null);
 	const [conversations, setConversations] = useState<Conversation[]>([]);
 	const [listStatus, setListStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
@@ -168,6 +170,10 @@ export function Chat() {
 	const conversationIdsRef = useRef<Set<string>>(new Set());
 	const conversationsRef = useRef<Conversation[]>([]);
 	conversationsRef.current = conversations;
+	const settingsRef = useRef(settings);
+	settingsRef.current = settings;
+	/** Ouvre une conversation depuis une notification (la fonction change à chaque rendu). */
+	const openConversationRef = useRef<(id: string) => void>(() => {});
 	userRef.current = user;
 	activeIdRef.current = activeId;
 	threadsRef.current = threads;
@@ -373,6 +379,24 @@ export function Chat() {
 			updateThread(id, (t) => ({ ...t, messages: mergeMessages(t.messages, [message]) }));
 
 			if (isMine) return;
+
+			// Notification du navigateur, seulement si l'utilisateur ne regarde pas le chat.
+			if (settingsRef.current.notifications && isInBackground()) {
+				const conversation = conversationsRef.current.find((c) => c.id === id);
+				const sender = conversation?.participants?.find((p) => p.user_id === message.sender_id);
+				const senderName = sender ? participantName(sender) : 'Nouveau message';
+				const title =
+					conversation?.kind === 'group'
+						? `${conversationTitle(conversation, me)} · ${senderName}`
+						: senderName;
+				showMessageNotification({
+					title,
+					body: message.content,
+					tag: id,
+					onClick: () => openConversationRef.current(id),
+				});
+			}
+
 			const isVisible = id === activeIdRef.current && document.visibilityState === 'visible';
 			if (!isVisible) {
 				// Le message est arrivé sur l'appareil mais n'est pas encore lu.
@@ -486,6 +510,17 @@ export function Chat() {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 
+	// Panneau des membres : ouvert par défaut sur grand écran si le réglage le demande
+	// (appliqué une seule fois, quand les réglages enregistrés sont lus).
+	const membersDefaultApplied = useRef(false);
+	useEffect(() => {
+		if (!settingsLoaded || membersDefaultApplied.current) return;
+		membersDefaultApplied.current = true;
+		if (settings.membersPanelDefault && window.matchMedia('(min-width: 1025px)').matches) {
+			setMembersOpen(true);
+		}
+	}, [settingsLoaded, settings.membersPanelDefault]);
+
 	// Les nouvelles conversations arrivent par conversation:created ; la liste est
 	// relue à chaque (re)connexion du WebSocket (conversations:subscribed).
 
@@ -574,6 +609,8 @@ export function Chat() {
 		const thread = threadsRef.current[id];
 		if (!thread || thread.status === 'error') void loadInitialMessages(id);
 	}
+
+	openConversationRef.current = (id) => openConversation(id);
 
 	function backToList() {
 		setMobileView('list');
@@ -678,7 +715,7 @@ export function Chat() {
 
 	// « Vu » sous mon dernier message si un autre participant l'a lu.
 	let seenMessageId: string | null = null;
-	if (activeId && myId) {
+	if (settings.showSeen && activeId && myId) {
 		let lastMineIndex = -1;
 		messages.forEach((m, index) => {
 			if (m.sender_id === myId) lastMineIndex = index;

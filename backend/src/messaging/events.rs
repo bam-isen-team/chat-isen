@@ -168,8 +168,8 @@ impl MessagingEventBus {
 
     /// Publish locally immediately and queue the event for cross-instance delivery.
     ///
-    /// Returns `false` when there are no active subscribers; persistence has
-    /// already succeeded and HTTP or WebSocket delivery can continue normally.
+    /// Returns false when there are no active local subscribers. Delivery is
+    /// best-effort and does not change the result of the originating operation.
     pub(crate) fn publish(&self, event: MessagingEvent) -> bool {
         if let Some(redis_publisher) = &self.redis_publisher
             && let Err(error) = redis_publisher.try_send(event.clone())
@@ -208,8 +208,11 @@ async fn publish_redis_events(
                 continue;
             }
         };
-        if !redis.publish(REDIS_EVENTS_CHANNEL, &payload).await {
-            tracing::warn!("could not publish a realtime event through Redis");
+        if let Err(error) = redis.publish(REDIS_EVENTS_CHANNEL, &payload).await {
+            tracing::warn!(
+                error_kind = ?error.kind(),
+                "could not publish a realtime event through Redis"
+            );
         }
     }
 }
@@ -297,11 +300,13 @@ fn is_redis_relayable(event: &MessagingEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        MessageReceiptEvent, MessagingEvent, MessagingEventBus, ReceiptKind, RedisEventEnvelope,
-        decode_redis_event, is_redis_relayable,
+        MessageReceiptEvent, MessagingEvent, MessagingEventBus, REDIS_EVENTS_CHANNEL, ReceiptKind,
+        RedisEventEnvelope, decode_redis_event, is_redis_relayable,
     };
     use crate::redis_bus::RedisRuntime;
     use rstest::rstest;
+    use std::time::Duration;
+    use tokio::time::timeout;
     use uuid::Uuid;
 
     fn receipt_event() -> MessagingEvent {
@@ -389,5 +394,151 @@ mod tests {
         assert!(bus.publish(receipt_event()));
         let received = receiver.recv().await.expect("locally published event");
         assert!(matches!(received, MessagingEvent::ReceiptUpdated(_)));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    #[ignore = "requires an isolated Redis test instance in TEST_REDIS_URL"]
+    async fn relays_between_instances_and_recovers_after_redis_disconnects_clients() {
+        let redis_url = std::env::var("TEST_REDIS_URL")
+            .expect("TEST_REDIS_URL must point to a dedicated test Redis instance");
+        let redis_a = RedisRuntime::new(Some(&redis_url)).expect("valid Redis URL for instance A");
+        let redis_b = RedisRuntime::new(Some(&redis_url)).expect("valid Redis URL for instance B");
+        let bus_a = MessagingEventBus::new(redis_a.clone());
+        let bus_b = MessagingEventBus::new(redis_b.clone());
+        let mut events_a = bus_a.subscribe();
+        let mut events_b = bus_b.subscribe();
+
+        timeout(Duration::from_secs(15), async {
+            while !redis_a.is_available() || !redis_b.is_available() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("both backend instances connect to Redis");
+
+        assert!(bus_a.publish(receipt_event()));
+        let local = timeout(Duration::from_secs(5), events_a.recv())
+            .await
+            .expect("local event delivery")
+            .expect("local broadcast remains open");
+        let remote = timeout(Duration::from_secs(5), events_b.recv())
+            .await
+            .expect("cross-instance event delivery")
+            .expect("remote broadcast remains open");
+        assert!(matches!(local, MessagingEvent::ReceiptUpdated(_)));
+        assert!(matches!(remote, MessagingEvent::ReceiptUpdated(_)));
+        assert!(
+            timeout(Duration::from_millis(300), events_a.recv())
+                .await
+                .is_err(),
+            "the publisher must not receive its own Redis echo"
+        );
+
+        // Disconnect every worker connection while preserving this control
+        // connection. This requires a dedicated test Redis because CLIENT KILL
+        // intentionally terminates all other clients connected to the server.
+        let client = redis::Client::open(redis_url.as_str()).expect("valid test Redis client");
+        let mut control = client
+            .get_multiplexed_async_connection()
+            .await
+            .expect("connect the Redis test controller");
+        let killed_publishers: i64 = redis::cmd("CLIENT")
+            .arg("KILL")
+            .arg("TYPE")
+            .arg("normal")
+            .arg("SKIPME")
+            .arg("yes")
+            .query_async(&mut control)
+            .await
+            .expect("disconnect backend Redis publishers");
+        assert!(
+            killed_publishers >= 2,
+            "expected to disconnect both backend publishers"
+        );
+        let killed_subscribers: i64 = redis::cmd("CLIENT")
+            .arg("KILL")
+            .arg("TYPE")
+            .arg("pubsub")
+            .arg("SKIPME")
+            .arg("yes")
+            .query_async(&mut control)
+            .await
+            .expect("disconnect backend Redis subscribers");
+        assert!(
+            killed_subscribers >= 2,
+            "expected to disconnect both backend subscribers"
+        );
+
+        timeout(Duration::from_secs(10), async {
+            while redis_a.is_available() && redis_b.is_available() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("Redis health reports the dropped subscriber connection");
+
+        timeout(Duration::from_secs(20), async {
+            while !redis_a.is_available() || !redis_b.is_available() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("both backend instances reconnect to Redis");
+
+        let direct_payload = serde_json::to_string(&RedisEventEnvelope {
+            origin: Uuid::new_v4(),
+            event: receipt_event(),
+        })
+        .expect("serialize direct Redis test event");
+        let direct_recipients: i64 = redis::cmd("PUBLISH")
+            .arg(REDIS_EVENTS_CHANNEL)
+            .arg(direct_payload)
+            .query_async(&mut control)
+            .await
+            .expect("publish directly after Redis reconnection");
+        assert!(direct_recipients >= 2, "both test instances resubscribed");
+        let direct_remote = timeout(Duration::from_secs(5), events_a.recv())
+            .await
+            .expect("direct event delivery after Redis reconnection")
+            .expect("local broadcast remains open");
+        assert!(matches!(direct_remote, MessagingEvent::ReceiptUpdated(_)));
+
+        let runtime_payload = serde_json::to_string(&RedisEventEnvelope {
+            origin: Uuid::new_v4(),
+            event: receipt_event(),
+        })
+        .expect("serialize publisher runtime test event");
+        timeout(Duration::from_secs(15), async {
+            loop {
+                if redis_b
+                    .publish(REDIS_EVENTS_CHANNEL, &runtime_payload)
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("RedisRuntime publisher reconnects after its client is killed");
+        let runtime_remote = timeout(Duration::from_secs(5), events_a.recv())
+            .await
+            .expect("runtime publisher delivers after reconnection")
+            .expect("local broadcast remains open");
+        assert!(matches!(runtime_remote, MessagingEvent::ReceiptUpdated(_)));
+
+        assert!(bus_b.publish(receipt_event()));
+        let local_b = timeout(Duration::from_secs(5), events_b.recv())
+            .await
+            .expect("local event delivery after Redis reconnection")
+            .expect("local broadcast remains open");
+        assert!(matches!(local_b, MessagingEvent::ReceiptUpdated(_)));
+        let recovered = timeout(Duration::from_secs(5), events_a.recv())
+            .await
+            .expect("event delivery after Redis reconnection")
+            .expect("local broadcast remains open");
+        assert!(matches!(recovered, MessagingEvent::ReceiptUpdated(_)));
     }
 }

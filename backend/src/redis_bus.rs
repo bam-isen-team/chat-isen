@@ -9,7 +9,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 
 const STATUS_DISABLED: u8 = 0;
 const STATUS_CONNECTING: u8 = 1;
@@ -26,6 +26,7 @@ pub(crate) struct RedisRuntime {
     connection: Arc<RwLock<Option<ConnectionManager>>>,
     status: Arc<AtomicU8>,
     subscriber_available: Arc<AtomicBool>,
+    reconnect_requested: Arc<Notify>,
 }
 
 impl RedisRuntime {
@@ -46,6 +47,7 @@ impl RedisRuntime {
             connection,
             status,
             subscriber_available: Arc::new(AtomicBool::new(false)),
+            reconnect_requested: Arc::new(Notify::new()),
         };
 
         if let Some(client) = client {
@@ -76,20 +78,31 @@ impl RedisRuntime {
     }
 
     /// Publish one serialized event through the dedicated publisher connection.
-    pub(crate) async fn publish(&self, channel: &str, payload: &str) -> bool {
+    pub(crate) async fn publish(
+        &self,
+        channel: &str,
+        payload: &str,
+    ) -> Result<(), redis::RedisError> {
         let Some(mut connection) = self.connection.read().await.clone() else {
-            return false;
+            self.status.store(STATUS_UNAVAILABLE, Ordering::Release);
+            return Err((
+                redis::ErrorKind::Io,
+                "Redis publisher connection is not ready",
+            )
+                .into());
         };
         let result = redis::cmd("PUBLISH")
             .arg(channel)
             .arg(payload)
             .query_async::<i64>(&mut connection)
             .await;
-        if result.is_err() {
+        if let Err(error) = result {
             self.status.store(STATUS_UNAVAILABLE, Ordering::Release);
-            return false;
+            *self.connection.write().await = None;
+            self.reconnect_requested.notify_one();
+            return Err(error);
         }
-        true
+        Ok(())
     }
 
     /// Keep a publisher connection available and retry after failures.
@@ -102,21 +115,28 @@ impl RedisRuntime {
                     tracing::info!("connected to Redis");
 
                     loop {
-                        tokio::time::sleep(REDIS_PING_INTERVAL).await;
-                        let ping = tokio::time::timeout(REDIS_PING_TIMEOUT, async {
-                            redis::cmd("PING")
-                                .query_async::<String>(&mut connection)
-                                .await
-                        })
-                        .await;
-
-                        if !matches!(ping, Ok(Ok(_))) {
-                            self.status.store(STATUS_UNAVAILABLE, Ordering::Release);
-                            *self.connection.write().await = None;
-                            tracing::warn!("Redis health check failed; retrying the connection");
-                            break;
+                        tokio::select! {
+                            _ = tokio::time::sleep(REDIS_PING_INTERVAL) => {
+                                let ping = tokio::time::timeout(REDIS_PING_TIMEOUT, async {
+                                    redis::cmd("PING")
+                                        .query_async::<String>(&mut connection)
+                                        .await
+                                }).await;
+                                if !matches!(ping, Ok(Ok(_))) {
+                                    self.status.store(STATUS_UNAVAILABLE, Ordering::Release);
+                                    *self.connection.write().await = None;
+                                    tracing::warn!("Redis health check failed; retrying the connection");
+                                    break;
+                                }
+                                self.status.store(STATUS_AVAILABLE, Ordering::Release);
+                            }
+                            _ = self.reconnect_requested.notified() => {
+                                self.status.store(STATUS_UNAVAILABLE, Ordering::Release);
+                                *self.connection.write().await = None;
+                                tracing::warn!("Redis publisher requested a fresh connection");
+                                break;
+                            }
                         }
-                        self.status.store(STATUS_AVAILABLE, Ordering::Release);
                     }
                 }
                 Err(error) => {
@@ -139,6 +159,8 @@ mod tests {
     use super::{RedisRuntime, STATUS_DISABLED};
     use rstest::rstest;
     use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use tokio::time::timeout;
 
     #[rstest]
     fn no_redis_url_keeps_the_runtime_disabled() {
@@ -155,5 +177,20 @@ mod tests {
         let result = RedisRuntime::new(Some(redis_url));
 
         assert!(result.is_err());
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn remains_alive_when_redis_is_unreachable_at_startup() {
+        let runtime = RedisRuntime::new(Some("redis://127.0.0.1:1/"))
+            .expect("valid Redis URL with an unavailable endpoint");
+
+        timeout(Duration::from_secs(3), async {
+            while runtime.is_available() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("unavailable Redis must not make the runtime report healthy");
     }
 }

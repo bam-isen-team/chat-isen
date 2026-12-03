@@ -4,10 +4,10 @@
 //! configured, connection failures are retried in the background so they do
 //! not prevent the HTTP and WebSocket services from starting or staying up.
 
-use redis::aio::{ConnectionManager, PubSub};
+use redis::aio::ConnectionManager;
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use tokio::sync::RwLock;
 
@@ -22,10 +22,10 @@ const REDIS_PING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2
 /// Cloneable handle to the Redis publisher connection and its health state.
 #[derive(Clone)]
 pub(crate) struct RedisRuntime {
+    client: Option<redis::Client>,
     connection: Arc<RwLock<Option<ConnectionManager>>>,
-    /// Dedicated subscription connection, separate from the publisher manager.
-    pub(crate) subscriber: Arc<RwLock<Option<PubSub>>>,
     status: Arc<AtomicU8>,
+    subscriber_available: Arc<AtomicBool>,
 }
 
 impl RedisRuntime {
@@ -36,16 +36,16 @@ impl RedisRuntime {
     pub(crate) fn new(redis_url: Option<&str>) -> Result<Self, redis::RedisError> {
         let client = redis_url.map(redis::Client::open).transpose()?;
         let connection = Arc::new(RwLock::new(None));
-        let subscriber = Arc::new(RwLock::new(None));
         let status = Arc::new(AtomicU8::new(if redis_url.is_some() {
             STATUS_CONNECTING
         } else {
             STATUS_DISABLED
         }));
         let runtime = Self {
+            client: client.clone(),
             connection,
-            subscriber,
             status,
+            subscriber_available: Arc::new(AtomicBool::new(false)),
         };
 
         if let Some(client) = client {
@@ -61,17 +61,43 @@ impl RedisRuntime {
     /// Return whether the Redis connection most recently passed its health ping.
     pub(crate) fn is_available(&self) -> bool {
         self.status.load(Ordering::Acquire) == STATUS_AVAILABLE
+            && self.subscriber_available.load(Ordering::Acquire)
+    }
+
+    /// Return the client used to open the dedicated Pub/Sub connection.
+    pub(crate) fn client(&self) -> Option<redis::Client> {
+        self.client.clone()
+    }
+
+    /// Update the health state of the independently managed subscriber.
+    pub(crate) fn mark_subscriber_available(&self, available: bool) {
+        self.subscriber_available
+            .store(available, Ordering::Release);
+    }
+
+    /// Publish one serialized event through the dedicated publisher connection.
+    pub(crate) async fn publish(&self, channel: &str, payload: &str) -> bool {
+        let Some(mut connection) = self.connection.read().await.clone() else {
+            return false;
+        };
+        let result = redis::cmd("PUBLISH")
+            .arg(channel)
+            .arg(payload)
+            .query_async::<i64>(&mut connection)
+            .await;
+        if result.is_err() {
+            self.status.store(STATUS_UNAVAILABLE, Ordering::Release);
+            return false;
+        }
+        true
     }
 
     /// Keep a publisher connection available and retry after failures.
     async fn run_connection_loop(self, client: redis::Client) {
         loop {
-            let connections =
-                tokio::try_join!(client.get_connection_manager(), client.get_async_pubsub());
-            match connections {
-                Ok((mut connection, subscriber)) => {
+            match client.get_connection_manager().await {
+                Ok(mut connection) => {
                     *self.connection.write().await = Some(connection.clone());
-                    *self.subscriber.write().await = Some(subscriber);
                     self.status.store(STATUS_AVAILABLE, Ordering::Release);
                     tracing::info!("connected to Redis");
 
@@ -87,10 +113,10 @@ impl RedisRuntime {
                         if !matches!(ping, Ok(Ok(_))) {
                             self.status.store(STATUS_UNAVAILABLE, Ordering::Release);
                             *self.connection.write().await = None;
-                            *self.subscriber.write().await = None;
                             tracing::warn!("Redis health check failed; retrying the connection");
                             break;
                         }
+                        self.status.store(STATUS_AVAILABLE, Ordering::Release);
                     }
                 }
                 Err(error) => {

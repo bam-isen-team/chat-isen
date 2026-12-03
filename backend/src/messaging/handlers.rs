@@ -88,7 +88,7 @@ pub struct ChangeParticipantRoleRequest {
 }
 
 /// Conversation metadata visible to one of its participants.
-#[derive(Clone, Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct ConversationResponse {
     /// Stable conversation UUID.
     id: Uuid,
@@ -122,7 +122,7 @@ pub struct ConversationParticipantResponse {
 }
 
 /// One message in a history page or send response.
-#[derive(Clone, Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct MessageResponse {
     /// Stable message UUID.
     id: Uuid,

@@ -27,11 +27,12 @@ impl AppState {
     pub fn new(pool: deadpool_postgres::Pool, config: std::sync::Arc<Config>) -> Self {
         let redis = RedisRuntime::new(config.redis_url.as_deref())
             .expect("REDIS_URL was validated while loading configuration");
+        let messaging_events = MessagingEventBus::new(redis.clone());
         Self {
             pool,
             config,
             ws_tickets: std::sync::Arc::new(WsTicketStore::default()),
-            messaging_events: MessagingEventBus::default(),
+            messaging_events,
             redis,
             presence: std::sync::Arc::new(PresenceStore::default()),
         }

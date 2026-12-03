@@ -1,10 +1,11 @@
-name: Publish backend image to staging registry
+name: Publish and deploy backend to staging
 
 on:
   push:
     branches: [main]
     paths:
       - "backend/**"
+      - "terraform/backend-deploy.sh"
       - ".github/workflows/publish-backend-staging.yml"
   workflow_dispatch:
 
@@ -49,3 +50,55 @@ jobs:
           docker build --file backend/Dockerfile --tag "${image_base}:${GITHUB_SHA}" --tag "${image_base}:latest" backend
           docker push "${image_base}:${GITHUB_SHA}"
           docker push "${image_base}:latest"
+
+      - name: Copy deployment script to backend VM through IAP
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_ZONE: ${{ vars.GCP_ZONE || 'europe-west9-a' }}
+          GCP_BACKEND_VM_NAME: ${{ vars.GCP_BACKEND_VM_NAME || 'chat-isen-backend' }}
+        run: |
+          test -n "$GCP_PROJECT_ID"
+          test -n "$GCP_ZONE"
+          test -n "$GCP_BACKEND_VM_NAME"
+          remote_script="/tmp/chat-isen-backend-deploy-${GITHUB_SHA}.sh"
+          gcloud compute scp \
+            --project "$GCP_PROJECT_ID" \
+            --zone "$GCP_ZONE" \
+            --tunnel-through-iap \
+            terraform/backend-deploy.sh \
+            "${GCP_BACKEND_VM_NAME}:${remote_script}"
+
+      - name: Deploy backend image on VM
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_ZONE: ${{ vars.GCP_ZONE || 'europe-west9-a' }}
+          GCP_BACKEND_VM_NAME: ${{ vars.GCP_BACKEND_VM_NAME || 'chat-isen-backend' }}
+          GCP_APP_NAME: ${{ vars.GCP_APP_NAME || 'chat-isen' }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          ARTIFACT_REGISTRY_REPOSITORY: ${{ vars.ARTIFACT_REGISTRY_REPOSITORY }}
+          BACKEND_PORT: ${{ vars.BACKEND_PORT || '8080' }}
+        run: |
+          test -n "$GCP_PROJECT_ID"
+          test -n "$GCP_ZONE"
+          test -n "$GCP_BACKEND_VM_NAME"
+          test -n "$GCP_APP_NAME"
+          test -n "$GCP_REGION"
+          test -n "$ARTIFACT_REGISTRY_REPOSITORY"
+          test -n "$BACKEND_PORT"
+          image="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${ARTIFACT_REGISTRY_REPOSITORY}/backend:${GITHUB_SHA}"
+          remote_script="/tmp/chat-isen-backend-deploy-${GITHUB_SHA}.sh"
+          printf -v deploy_command 'sudo bash %q %q %q %q %q %q %q' \
+            "$remote_script" \
+            "$image" \
+            "$GCP_PROJECT_ID" \
+            "${GCP_APP_NAME}-database-url" \
+            "${GCP_APP_NAME}-jwt-secret" \
+            "${GCP_APP_NAME}-cors-allowed-origins" \
+            "$BACKEND_PORT"
+          printf -v cleanup_command 'sudo rm -f %q' "$remote_script"
+          remote_command="${deploy_command}; deployment_status=\$?; ${cleanup_command}; exit \$deployment_status"
+          gcloud compute ssh "$GCP_BACKEND_VM_NAME" \
+            --project "$GCP_PROJECT_ID" \
+            --zone "$GCP_ZONE" \
+            --tunnel-through-iap \
+            --command "$remote_command"

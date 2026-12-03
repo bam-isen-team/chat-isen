@@ -490,3 +490,35 @@ resource "google_project_iam_member" "github_firebase_deployer" {
   role    = "roles/firebasehosting.admin"
   member  = "serviceAccount:${google_service_account.github_deploy[0].email}"
 }
+
+resource "google_project_iam_member" "github_compute_viewer" {
+  count   = var.github_repository == "" ? 0 : 1
+  project = var.project_id
+  role    = "roles/compute.viewer"
+  member  = "serviceAccount:${google_service_account.github_deploy[0].email}"
+}
+
+resource "google_iap_tunnel_instance_iam_member" "github_backend_iap_tunnel" {
+  count    = var.github_repository == "" ? 0 : 1
+  project  = var.project_id
+  zone     = var.zone
+  instance = google_compute_instance.backend.name
+  role     = "roles/iap.tunnelResourceAccessor"
+  member   = "serviceAccount:${google_service_account.github_deploy[0].email}"
+}
+
+resource "google_compute_instance_iam_member" "github_backend_os_login" {
+  count         = var.github_repository == "" ? 0 : 1
+  project       = var.project_id
+  zone          = var.zone
+  instance_name = google_compute_instance.backend.name
+  role          = "roles/compute.osAdminLogin"
+  member        = "serviceAccount:${google_service_account.github_deploy[0].email}"
+}
+
+resource "google_service_account_iam_member" "github_backend_service_account_user" {
+  count              = var.github_repository == "" ? 0 : 1
+  service_account_id = google_service_account.backend.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.github_deploy[0].email}"
+}

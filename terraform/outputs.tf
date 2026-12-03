@@ -20,6 +20,16 @@ output "artifact_registry_repository" {
   value = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.docker.repository_id}"
 }
 
+output "github_wif_provider_name" {
+  description = "Full Workload Identity Provider resource name for the GitHub Actions GCP auth step."
+  value       = var.github_repository == "" ? null : google_iam_workload_identity_pool_provider.github[0].name
+}
+
+output "github_deploy_service_account_email" {
+  description = "Service account email to set as GCP_DEPLOY_SERVICE_ACCOUNT in GitHub Actions."
+  value       = var.github_repository == "" ? null : google_service_account.github_deploy[0].email
+}
+
 output "secret_resource_names" {
   description = "Create secret versions for these secrets after deployment; values are intentionally not stored in Terraform state."
   value = {

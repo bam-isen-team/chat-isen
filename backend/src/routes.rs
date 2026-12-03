@@ -155,6 +155,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(
             CorsLayer::new()
                 .allow_origin(HeaderValue::from_static("http://localhost:5173"))
+                .allow_credentials(true)
                 .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
                 .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]),
         )

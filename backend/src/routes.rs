@@ -28,6 +28,7 @@ use crate::state::AppState;
         crate::auth::handlers::refresh,
         crate::auth::handlers::logout,
         crate::auth::handlers::me,
+        crate::users::search_users,
         crate::messaging::handlers::create_direct_conversation,
         crate::messaging::handlers::create_group_conversation,
         crate::messaging::handlers::list_conversations,
@@ -50,6 +51,8 @@ use crate::state::AppState;
             crate::messaging::handlers::CreateDirectRequest,
             crate::messaging::handlers::CreateGroupRequest,
             crate::messaging::handlers::ConversationResponse,
+            crate::messaging::handlers::ConversationParticipantResponse,
+            crate::users::UserSearchResult,
             crate::messaging::handlers::MessageResponse,
             crate::messaging::handlers::SendMessageRequest,
             crate::messaging::handlers::AddParticipantRequest,
@@ -105,6 +108,7 @@ pub fn build_router(state: AppState) -> Router {
     let current_user_route = Router::new()
         .route("/auth/me", get(crate::auth::handlers::me))
         .route("/auth/ws-ticket", post(crate::websocket::create_ws_ticket));
+    let user_routes = Router::new().route("/users/search", get(crate::users::search_users));
     let logout_route = Router::new().route("/auth/logout", post(crate::auth::handlers::logout));
     // Keep messaging endpoints together; each handler owns its membership and
     // role checks so those policies stay close to the database operations.
@@ -149,6 +153,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ws", get(crate::websocket::websocket_upgrade))
         .merge(limited_auth_routes)
         .merge(current_user_route)
+        .merge(user_routes)
         .merge(logout_route)
         .merge(messaging_routes)
         .merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", ApiDoc::openapi()))

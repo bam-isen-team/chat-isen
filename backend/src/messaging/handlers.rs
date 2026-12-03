@@ -91,6 +91,21 @@ pub struct ConversationResponse {
     updated_at: String,
     /// Requesting participant's role (`admin` or `member`).
     role: String,
+    /// Public profile and membership role for every participant.
+    participants: Vec<ConversationParticipantResponse>,
+}
+
+/// Public profile of one member of a conversation.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConversationParticipantResponse {
+    /// User UUID.
+    user_id: Uuid,
+    /// Public username.
+    username: String,
+    /// Public display name.
+    display_name: String,
+    /// Membership role in this conversation.
+    role: String,
 }
 
 /// One message in a history page or send response.
@@ -175,7 +190,8 @@ pub struct MessagesSinceQuery {
     responses(
         (status = 200, description = "Existing or newly created direct conversation", body = ConversationResponse),
         (status = 400, description = "Invalid participant", body = ErrorResponse),
-        (status = 401, description = "Authentication required", body = ErrorResponse)
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 500, description = "Database error", body = ErrorResponse)
     )
 )]
 pub(crate) async fn create_direct_conversation(
@@ -276,7 +292,8 @@ pub(crate) async fn create_direct_conversation(
     responses(
         (status = 201, description = "Group conversation created", body = ConversationResponse),
         (status = 400, description = "Invalid group or participants", body = ErrorResponse),
-        (status = 401, description = "Authentication required", body = ErrorResponse)
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 500, description = "Database error", body = ErrorResponse)
     )
 )]
 pub(crate) async fn create_group_conversation(
@@ -362,7 +379,11 @@ pub(crate) async fn create_group_conversation(
     path = "/conversations",
     tag = "Messaging",
     security(("BearerAuth" = [])),
-    responses((status = 200, description = "The user's conversations", body = [ConversationResponse]))
+    responses(
+        (status = 200, description = "The user's conversations", body = [ConversationResponse]),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 500, description = "Database error", body = ErrorResponse)
+    )
 )]
 pub(crate) async fn list_conversations(
     State(state): State<AppState>,
@@ -377,9 +398,17 @@ pub(crate) async fn list_conversations(
     let rows = client
         .query(
             "SELECT c.id, c.kind::text AS kind, c.name, c.created_by, c.created_at, \
-                    c.updated_at, p.role::text AS role \
-             FROM conversations c JOIN conversation_participants p ON p.conversation_id = c.id \
-             WHERE p.user_id = $1 ORDER BY c.updated_at DESC, c.id DESC",
+                    c.updated_at, me.role::text AS role, \
+                    jsonb_agg(jsonb_build_object(\
+                        'user_id', p.user_id, 'username', u.username, \
+                        'display_name', u.display_name, 'role', p.role::text\
+                    ) ORDER BY p.user_id)::text AS participants \
+             FROM conversations c \
+             JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1 \
+             JOIN conversation_participants p ON p.conversation_id = c.id \
+             JOIN users u ON u.id = p.user_id \
+             GROUP BY c.id, me.role \
+             ORDER BY c.updated_at DESC, c.id DESC",
             &[&identity.user_id],
         )
         .await
@@ -399,7 +428,9 @@ pub(crate) async fn list_conversations(
     params(("conversation_id" = Uuid, Path, description = "Conversation ID")),
     responses(
         (status = 200, description = "Conversation metadata", body = ConversationResponse),
-        (status = 403, description = "Not a conversation participant", body = ErrorResponse)
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Not a conversation participant", body = ErrorResponse),
+        (status = 500, description = "Database error", body = ErrorResponse)
     )
 )]
 pub(crate) async fn get_conversation(
@@ -837,7 +868,7 @@ pub(crate) async fn rename_group(
 ///
 /// JWT signature verification happens in [`AuthIdentity`]'s extractor. This
 /// database lookup adds the current-account check required for messaging.
-pub(super) async fn validate_identity(
+pub(crate) async fn validate_identity(
     state: &AppState,
     identity: AuthIdentity,
 ) -> Result<(), AppError> {
@@ -931,9 +962,16 @@ async fn load_conversation(
     let row = client
         .query_opt(
             "SELECT c.id, c.kind::text AS kind, c.name, c.created_by, c.created_at, \
-                    c.updated_at, p.role::text AS role \
-             FROM conversations c JOIN conversation_participants p ON p.conversation_id = c.id \
-             WHERE c.id = $1 AND p.user_id = $2",
+                    c.updated_at, me.role::text AS role, \
+                    jsonb_agg(jsonb_build_object(\
+                        'user_id', p.user_id, 'username', u.username, \
+                        'display_name', u.display_name, 'role', p.role::text\
+                    ) ORDER BY p.user_id)::text AS participants \
+             FROM conversations c \
+             JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $2 \
+             JOIN conversation_participants p ON p.conversation_id = c.id \
+             JOIN users u ON u.id = p.user_id \
+             WHERE c.id = $1 GROUP BY c.id, me.role",
             &[&conversation_id, &user_id],
         )
         .await
@@ -954,6 +992,8 @@ fn conversation_from_row(row: tokio_postgres::Row) -> ConversationResponse {
         created_at: created_at.to_rfc3339(),
         updated_at: updated_at.to_rfc3339(),
         role: row.get("role"),
+        participants: serde_json::from_str(&row.get::<_, String>("participants"))
+            .expect("PostgreSQL builds valid participant JSON"),
     }
 }
 

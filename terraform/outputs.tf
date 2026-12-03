@@ -23,8 +23,9 @@ output "artifact_registry_repository" {
 output "secret_resource_names" {
   description = "Create secret versions for these secrets after deployment; values are intentionally not stored in Terraform state."
   value = {
-    database_url = google_secret_manager_secret.database_url.id
-    jwt_secret   = google_secret_manager_secret.jwt_secret.id
+    database_url         = google_secret_manager_secret.database_url.id
+    jwt_secret           = google_secret_manager_secret.jwt_secret.id
+    cors_allowed_origins = google_secret_manager_secret.cors_origins.id
   }
 }
 

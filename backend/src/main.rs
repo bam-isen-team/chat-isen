@@ -17,7 +17,7 @@ async fn main() {
     // Build the connection pool before binding so startup fails early on bad configuration.
     let pg_config = config
         .database_config()
-        .expect("invalid DATABASE_URL: expected postgres://user:password@host:port/db");
+        .expect("invalid DATABASE_URL: expected postgres://user[:password]@host:port/db");
     let manager = deadpool_postgres::Manager::new(pg_config, tokio_postgres::NoTls);
     let pool = deadpool_postgres::Pool::builder(manager)
         .max_size(16)

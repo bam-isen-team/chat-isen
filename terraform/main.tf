@@ -87,6 +87,10 @@ resource "google_sql_database_instance" "postgres" {
     disk_type         = "PD_SSD"
     disk_size         = 20
     disk_autoresize   = true
+    database_flags {
+      name  = "cloudsql.iam_authentication"
+      value = "on"
+    }
     backup_configuration {
       enabled                        = true
       point_in_time_recovery_enabled = true
@@ -107,9 +111,9 @@ resource "google_sql_database" "app" {
 }
 
 resource "google_sql_user" "app" {
-  name     = "chatisen"
+  name     = google_service_account.backend.email
   instance = google_sql_database_instance.postgres.name
-  password = var.sql_password
+  type     = "CLOUD_IAM_SERVICE_ACCOUNT"
 }
 
 resource "google_storage_bucket" "uploads" {
@@ -151,6 +155,18 @@ resource "google_project_iam_member" "backend_metrics" {
   member  = "serviceAccount:${google_service_account.backend.email}"
 }
 
+resource "google_project_iam_member" "backend_cloudsql_client" {
+  project = var.project_id
+  role    = "roles/cloudsql.client"
+  member  = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_project_iam_member" "backend_cloudsql_instance_user" {
+  project = var.project_id
+  role    = "roles/cloudsql.instanceUser"
+  member  = "serviceAccount:${google_service_account.backend.email}"
+}
+
 resource "google_project_iam_member" "backend_artifact_reader" {
   project = var.project_id
   role    = "roles/artifactregistry.reader"
@@ -176,8 +192,21 @@ resource "google_secret_manager_secret_iam_member" "jwt_accessor" {
   member    = "serviceAccount:${google_service_account.backend.email}"
 }
 
+resource "google_secret_manager_secret_iam_member" "cors_origins_accessor" {
+  secret_id = google_secret_manager_secret.cors_origins.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.backend.email}"
+}
+
 resource "google_secret_manager_secret" "jwt_secret" {
   secret_id = "${var.app_name}-jwt-secret"
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret" "cors_origins" {
+  secret_id = "${var.app_name}-cors-allowed-origins"
   replication {
     auto {}
   }
@@ -205,14 +234,26 @@ resource "google_compute_instance" "backend" {
   metadata = {
     # Container-Optimized OS runs this script at every boot: docker pull + docker run.
     startup-script = replace(templatefile("${path.module}/backend-startup.sh.tftpl", {
-      image         = local.backend_image
-      registry_host = split("/", local.backend_image)[0]
-      port          = var.backend_port
+      image           = local.backend_image
+      registry_host   = split("/", local.backend_image)[0]
+      port            = var.backend_port
+      project_id      = var.project_id
+      database_secret = google_secret_manager_secret.database_url.secret_id
+      jwt_secret      = google_secret_manager_secret.jwt_secret.secret_id
+      cors_secret     = google_secret_manager_secret.cors_origins.secret_id
     }), "\r\n", "\n")
     enable-oslogin = "TRUE"
   }
-  labels     = var.labels
-  depends_on = [google_project_iam_member.backend_artifact_reader]
+  labels = var.labels
+  depends_on = [
+    google_project_iam_member.backend_artifact_reader,
+    google_project_iam_member.backend_cloudsql_client,
+    google_project_iam_member.backend_cloudsql_instance_user,
+    google_sql_user.app,
+    google_secret_manager_secret_iam_member.database_url_accessor,
+    google_secret_manager_secret_iam_member.jwt_accessor,
+    google_secret_manager_secret_iam_member.cors_origins_accessor,
+  ]
 }
 
 resource "google_compute_instance" "turn" {

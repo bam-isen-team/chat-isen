@@ -7,7 +7,7 @@
  * Après une coupure, on redemande un ticket et on se reconnecte avec un délai
  * croissant ; l'appelant rattrape les messages manqués via REST.
  */
-import { createWsTicket, type Message, UnauthorizedError, websocketUrl } from './client';
+import { type Conversation, createWsTicket, type Message, UnauthorizedError, websocketUrl } from './client';
 
 export type ServerFrame =
 	| { type: 'connection:ready' }
@@ -28,6 +28,14 @@ export type ServerFrame =
 		user_id: string;
 		delivered_at: string;
 	}
+	// Présence : liste des utilisateurs en ligne à la connexion, puis changements.
+	| { type: 'presence:snapshot'; online_user_ids: string[] }
+	| { type: 'presence:update'; user_id: string; status: 'online' | 'offline' }
+	// Groupes : même format que GET /conversations/{id} (participants compris).
+	| { type: 'conversation:created'; conversation: Conversation }
+	| { type: 'conversation:updated'; conversation: Conversation }
+	// Retrait, départ ou suppression du groupe : la conversation disparaît.
+	| { type: 'conversation:removed'; conversation_id: string }
 	| { type: 'error'; code: string };
 
 export type ClientFrame =

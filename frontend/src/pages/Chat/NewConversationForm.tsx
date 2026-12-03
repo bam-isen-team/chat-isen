@@ -1,60 +1,102 @@
 import type { TargetedSubmitEvent } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import {
 	ApiError,
 	type Conversation,
 	createDirectConversation,
 	createGroupConversation,
+	searchUsers,
+	type UserSearchResult,
 } from '../../api/client';
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SEARCH_DELAY_MS = 250;
+const SEARCH_MAX_LENGTH = 50; // limite du backend sur « q »
+const GROUP_NAME_MAX = 100; // limite du backend
 
 interface Props {
-	currentUserId: string | null;
 	onCreated: (conversation: Conversation) => void;
 	onCancel: () => void;
 	onUnauthorized: (error: unknown) => boolean;
 }
 
+function label(user: UserSearchResult): string {
+	return user.display_name || user.username;
+}
+
 /**
- * Création d'une conversation. Le backend n'a pas (encore) de recherche
- * d'utilisateurs : on saisit l'identifiant (UUID) des participants, visible
- * dans le menu profil de chacun.
- * - un identifiant sans nom → conversation directe (POST /conversations/direct)
- * - sinon → groupe (POST /conversations/groups)
+ * Création d'une conversation : on cherche les personnes par nom d'utilisateur
+ * (GET /users/search) puis on les sélectionne.
+ * - une personne, sans nom de groupe → conversation privée (POST /conversations/direct)
+ * - plusieurs personnes, ou un nom de groupe → groupe (POST /conversations/groups)
  */
-export function NewConversationForm({ currentUserId, onCreated, onCancel, onUnauthorized }: Props) {
-	const [ids, setIds] = useState('');
+export function NewConversationForm({ onCreated, onCancel, onUnauthorized }: Props) {
+	const [query, setQuery] = useState('');
+	const [results, setResults] = useState<UserSearchResult[]>([]);
+	const [searchState, setSearchState] = useState<'idle' | 'loading' | 'done' | 'error' | 'unavailable'>('idle');
+	const [selected, setSelected] = useState<UserSearchResult[]>([]);
 	const [name, setName] = useState('');
 	const [error, setError] = useState('');
 	const [isSubmitting, setIsSubmitting] = useState(false);
 
+	// Recherche avec un court délai, et annulation de la requête précédente.
+	useEffect(() => {
+		const text = query.trim();
+		if (!text) {
+			setResults([]);
+			setSearchState('idle');
+			return;
+		}
+		setSearchState('loading');
+		const controller = new AbortController();
+		const timer = setTimeout(async () => {
+			try {
+				const found = await searchUsers(text, controller.signal);
+				setResults(found);
+				setSearchState('done');
+			} catch (err) {
+				if (controller.signal.aborted) return;
+				if (onUnauthorized(err)) return;
+				// Route absente : backend pas encore mis à jour.
+				setSearchState(err instanceof ApiError && err.status === 404 ? 'unavailable' : 'error');
+			}
+		}, SEARCH_DELAY_MS);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [query]);
+
+	const selectedIds = new Set(selected.map((u) => u.id));
+	const suggestions = results.filter((u) => !selectedIds.has(u.id));
+	const isGroup = selected.length > 1 || name.trim().length > 0;
+
+	function select(user: UserSearchResult) {
+		setSelected((list) => [...list, user]);
+		setQuery('');
+		setError('');
+	}
+
+	function unselect(id: string) {
+		setSelected((list) => list.filter((u) => u.id !== id));
+	}
+
 	async function handleSubmit(event: TargetedSubmitEvent<HTMLFormElement>) {
 		event.preventDefault();
-		const participantIds = [...new Set(ids.split(/[\s,;]+/).filter(Boolean))];
-		const groupName = name.trim();
-
-		if (participantIds.length === 0) {
-			setError('Indiquez au moins un identifiant.');
+		if (selected.length === 0) {
+			setError('Choisissez au moins une personne.');
 			return;
 		}
-		const invalid = participantIds.find((id) => !UUID_PATTERN.test(id));
-		if (invalid) {
-			setError(`Identifiant invalide : ${invalid}`);
-			return;
-		}
-		if (participantIds.includes(currentUserId ?? '')) {
-			setError('Inutile d’ajouter votre propre identifiant.');
-			return;
-		}
-
 		setError('');
 		setIsSubmitting(true);
 		try {
-			const conversation =
-				participantIds.length === 1 && !groupName
-					? await createDirectConversation(participantIds[0])
-					: await createGroupConversation(groupName || null, participantIds);
+			const groupName = name.trim();
+			const conversation = isGroup
+				? await createGroupConversation(
+					groupName || null,
+					selected.map((u) => u.id),
+				)
+				: await createDirectConversation(selected[0].id);
 			onCreated(conversation);
 		} catch (err) {
 			if (onUnauthorized(err)) return;
@@ -70,25 +112,82 @@ export function NewConversationForm({ currentUserId, onCreated, onCancel, onUnau
 
 	return (
 		<form class="chat-new" onSubmit={handleSubmit}>
-			<label for="chat-new-ids">Identifiant(s) des participants</label>
+			<label for="chat-new-search">Rechercher un utilisateur</label>
 			<input
-				id="chat-new-ids"
-				type="text"
-				placeholder="UUID, séparés par des virgules"
-				value={ids}
-				onInput={(e) => setIds(e.currentTarget.value)}
-				autoComplete="off"
-				required
-			/>
-			<label for="chat-new-name">Nom du groupe (facultatif)</label>
-			<input
-				id="chat-new-name"
-				type="text"
-				maxLength={100}
-				value={name}
-				onInput={(e) => setName(e.currentTarget.value)}
+				id="chat-new-search"
+				type="search"
+				placeholder="Nom d'utilisateur"
+				value={query}
+				maxLength={SEARCH_MAX_LENGTH}
+				onInput={(e) => setQuery(e.currentTarget.value)}
 				autoComplete="off"
 			/>
+
+			{selected.length > 0 && (
+				<ul class="chat-new-selected" aria-label="Personnes choisies">
+					{selected.map((u) => (
+						<li key={u.id}>
+							<span>{label(u)}</span>
+							<button
+								type="button"
+								aria-label={`Retirer ${label(u)}`}
+								onClick={() => unselect(u.id)}
+							>
+								×
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
+
+			<div class="chat-new-results" role="status">
+				{searchState === 'loading' && <p class="chat-new-hint">Recherche…</p>}
+				{searchState === 'unavailable' && (
+					<p class="chat-new-error">
+						La recherche d'utilisateurs n'est pas disponible sur ce serveur.
+					</p>
+				)}
+				{searchState === 'error' && (
+					<p class="chat-new-error">La recherche a échoué, réessayez.</p>
+				)}
+				{searchState === 'done' && suggestions.length === 0 && (
+					<p class="chat-new-hint">Aucun utilisateur trouvé.</p>
+				)}
+			</div>
+			{suggestions.length > 0 && searchState !== 'error' && searchState !== 'unavailable' && (
+				<ul class="chat-new-suggestions" aria-label="Résultats de la recherche">
+					{suggestions.map((u) => (
+						<li key={u.id}>
+							<button type="button" onClick={() => select(u)}>
+								<span class="chat-new-suggestion-name">{label(u)}</span>
+								{u.display_name && u.display_name !== u.username && (
+									<span class="chat-new-suggestion-username">@{u.username}</span>
+								)}
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
+
+			{selected.length > 0 && (
+				<>
+					<label for="chat-new-name">Nom du groupe (facultatif)</label>
+					<input
+						id="chat-new-name"
+						type="text"
+						maxLength={GROUP_NAME_MAX}
+						value={name}
+						onInput={(e) => setName(e.currentTarget.value)}
+						autoComplete="off"
+					/>
+					<p class="chat-new-hint">
+						{isGroup
+							? `Un groupe sera créé avec ${selected.length} personne${selected.length > 1 ? 's' : ''}.`
+							: 'Une conversation privée sera créée.'}
+					</p>
+				</>
+			)}
+
 			{error && (
 				<p class="chat-new-error" role="alert">
 					{error}
@@ -98,7 +197,7 @@ export function NewConversationForm({ currentUserId, onCreated, onCancel, onUnau
 				<button type="button" class="is-secondary" onClick={onCancel}>
 					Annuler
 				</button>
-				<button type="submit" disabled={isSubmitting}>
+				<button type="submit" disabled={isSubmitting || selected.length === 0}>
 					{isSubmitting ? 'Création…' : 'Créer'}
 				</button>
 			</div>

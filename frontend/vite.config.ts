@@ -23,6 +23,10 @@ export default defineConfig({
 				target: 'http://localhost:3000',
 				changeOrigin: true,
 			},
+			'/users': {
+				target: 'http://localhost:3000',
+				changeOrigin: true,
+			},
 			'/conversations': {
 				target: 'http://localhost:3000',
 				changeOrigin: true,

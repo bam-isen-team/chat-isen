@@ -2,18 +2,27 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import Logo from '../assets/chat-isen-logo.png';
 import { logout, type User } from '../api/client';
+import type { SocketStatus } from '../api/socket';
 import './Header.css';
 
 interface Props {
 	/** Utilisateur connecté (GET /auth/me), chargé par la page de chat. */
 	user: User | null;
+	/** État de la connexion temps réel, affiché en pastille sur l'avatar. */
+	connectionStatus: SocketStatus;
 }
+
+const STATUS_LABELS: Record<SocketStatus, string> = {
+	open: 'Connecté',
+	connecting: 'Connexion…',
+	closed: 'Hors ligne',
+};
 
 /**
  * Barre flottante en haut de la page de chat : logo à gauche,
  * bouton profil et bouton de déconnexion à droite.
  */
-export function Header({ user }: Props) {
+export function Header({ user, connectionStatus }: Props) {
 	const { route } = useLocation();
 	const [isMenuOpen, setIsMenuOpen] = useState(false);
 	const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -60,7 +69,7 @@ export function Header({ user }: Props) {
 					<button
 						type="button"
 						class="topbar-avatar"
-						aria-label={name ? `Profil de ${name}` : 'Profil utilisateur'}
+						aria-label={`${name ? `Profil de ${name}` : 'Profil utilisateur'} (${STATUS_LABELS[connectionStatus]})`}
 						aria-haspopup="true"
 						aria-expanded={isMenuOpen}
 						aria-controls="topbar-profile-menu"
@@ -74,18 +83,17 @@ export function Header({ user }: Props) {
 								<path d="M4 21a8 8 0 0 1 16 0z" fill="currentColor" />
 							</svg>
 						)}
+						<span class={`topbar-status-dot is-${connectionStatus}`} aria-hidden="true" />
 					</button>
 
 					{isMenuOpen && (
 						<div class="topbar-menu" id="topbar-profile-menu">
 							<p class="topbar-menu-name">{name || 'Utilisateur'}</p>
+							<p class={`topbar-menu-status is-${connectionStatus}`}>
+								<span class="topbar-status-dot" aria-hidden="true" />
+								{STATUS_LABELS[connectionStatus]}
+							</p>
 							{user?.email && <p class="topbar-menu-email">{user.email}</p>}
-							{user?.id && (
-								<p class="topbar-menu-id">
-									Votre identifiant (à partager pour être ajouté à une conversation) :
-									<code>{user.id}</code>
-								</p>
-							)}
 						</div>
 					)}
 				</div>

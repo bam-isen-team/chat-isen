@@ -4,18 +4,25 @@ import { useLocation } from 'preact-iso';
 import './Chat.css';
 import { Header } from '../../components/Header';
 import { NewConversationForm } from './NewConversationForm';
+import { type GroupActions, MembersPanel, participantName, type PresenceMap } from './MembersPanel';
 import {
 	ApiError,
+	changeParticipantRole,
 	clearAccessToken,
 	type Conversation,
+	deleteGroup,
 	getAccessToken,
+	getConversation,
 	getMe,
 	type HistoryCursor,
 	listConversations,
 	listMessages,
+	leaveGroup,
 	listMessagesSince,
 	type Message,
 	refreshAccessToken,
+	removeParticipant,
+	renameGroup,
 	sendMessageRest,
 	UnauthorizedError,
 	type User,
@@ -32,9 +39,6 @@ interface Thread {
 }
 
 const MESSAGE_MAX = 4000;
-/** Le backend ne notifie pas les nouvelles conversations : on relit la liste. */
-const CONVERSATIONS_REFRESH_MS = 30_000;
-
 const WS_ERRORS: Record<string, string> = {
 	invalid_event: 'Message refusé par le serveur.',
 	invalid_request: 'Message invalide (1 à 4000 caractères).',
@@ -43,6 +47,19 @@ const WS_ERRORS: Record<string, string> = {
 	conflict: 'Conflit côté serveur, réessayez.',
 	internal_error: 'Erreur du serveur, réessayez.',
 };
+
+/** Messages du backend (en anglais) → texte français pour les actions de groupe. */
+function describeGroupError(error: unknown): string {
+	if (!(error instanceof ApiError)) return 'Action impossible : serveur injoignable.';
+	if (error.message === 'a group must retain at least one administrator') {
+		return 'Un groupe doit garder au moins un administrateur.';
+	}
+	if (error.message.startsWith('promote another member')) {
+		return "Nommez d'abord un autre administrateur avant de quitter le groupe.";
+	}
+	if (error.status === 403) return "Action réservée aux administrateurs du groupe, ou vous n'en faites plus partie.";
+	return `Action impossible : ${error.message}`;
+}
 
 // --- Utilitaires ------------------------------------------------------------
 
@@ -86,17 +103,20 @@ function KindBadge({ kind }: { kind: string }) {
 	);
 }
 
-function conversationTitle(c: Conversation): string {
+function conversationTitle(c: Conversation, myId: string | undefined): string {
 	if (c.name) return c.name;
-	// Le backend ne renvoie pas les participants : pas de nom à afficher pour une
-	// conversation directe sans nom.
+	// Conversation directe : le nom de l'autre participant, si le backend le fournit.
+	const other = c.participants?.find((p) => p.user_id !== myId);
+	if (c.kind !== 'group' && other) return participantName(other);
 	return c.kind === 'group' ? 'Groupe sans nom' : 'Conversation privée';
 }
 
-function senderLabel(message: Message): string {
-	// Le backend ne renvoie que sender_id (pas de nom d'utilisateur).
+function senderLabel(message: Message, conversation: Conversation | null): string {
 	if (!message.sender_id) return 'Compte supprimé';
-	return `Membre ${message.sender_id.slice(0, 8)}`;
+	const sender = conversation?.participants?.find((p) => p.user_id === message.sender_id);
+	if (sender) return participantName(sender);
+	// Absent de la liste : la personne a quitté ou a été retirée du groupe.
+	return 'Ancien membre';
 }
 
 function formatTime(iso: string): string {
@@ -120,7 +140,13 @@ export function Chat() {
 	/** Dernier message lu par chaque autre participant : conversation → utilisateur → message. */
 	const [readMarkers, setReadMarkers] = useState<Record<string, Record<string, string>>>({});
 	const [socketStatus, setSocketStatus] = useState<SocketStatus>('connecting');
+	/** Présence des autres utilisateurs (null tant que le serveur n'en envoie pas). */
+	const [presence, setPresence] = useState<PresenceMap>(null);
+	/** Panneau des membres ouvert (seulement utile sur petit écran : toujours visible sur grand écran). */
+	const [membersOpen, setMembersOpen] = useState(false);
 	const [errorMessage, setErrorMessage] = useState('');
+	/** Information passagère (par ex. « Vous avez été retiré du groupe »). */
+	const [notice, setNotice] = useState('');
 	const [draft, setDraft] = useState('');
 	const [isSending, setIsSending] = useState(false);
 	const [isCreating, setIsCreating] = useState(false);
@@ -129,6 +155,8 @@ export function Chat() {
 	const [mobileView, setMobileView] = useState<'list' | 'conversation'>('list');
 
 	const backButtonRef = useRef<HTMLButtonElement>(null);
+	const membersToggleRef = useRef<HTMLButtonElement>(null);
+	const membersCloseRef = useRef<HTMLButtonElement>(null);
 	const activeConversationRef = useRef<HTMLButtonElement>(null);
 	const messagesRef = useRef<HTMLUListElement>(null);
 	const socketRef = useRef<ChatSocket | null>(null);
@@ -138,6 +166,8 @@ export function Chat() {
 	const activeIdRef = useRef<string | null>(null);
 	const threadsRef = useRef<Record<string, Thread>>({});
 	const conversationIdsRef = useRef<Set<string>>(new Set());
+	const conversationsRef = useRef<Conversation[]>([]);
+	conversationsRef.current = conversations;
 	userRef.current = user;
 	activeIdRef.current = activeId;
 	threadsRef.current = threads;
@@ -176,6 +206,37 @@ export function Chat() {
 
 	const updateThread = useCallback((id: string, update: (t: Thread) => Thread) => {
 		setThreads((all) => (all[id] ? { ...all, [id]: update(all[id]) } : all));
+	}, []);
+
+	/** Ajoute ou remplace une conversation (création, ou mise à jour de groupe en direct). */
+	const upsertConversation = useCallback((conversation: Conversation) => {
+		setConversations((list) =>
+			sortConversations([conversation, ...list.filter((c) => c.id !== conversation.id)]),
+		);
+		conversationIdsRef.current.add(conversation.id);
+	}, []);
+
+	/** Retire une conversation de l'écran (retrait, départ ou suppression du groupe). */
+	const dropConversation = useCallback((id: string, text?: string) => {
+		setConversations((list) => list.filter((c) => c.id !== id));
+		setThreads((all) => {
+			if (!(id in all)) return all;
+			const { [id]: _removed, ...rest } = all;
+			return rest;
+		});
+		setUnread((u) => {
+			if (!(id in u)) return u;
+			const { [id]: _removed, ...rest } = u;
+			return rest;
+		});
+		conversationIdsRef.current.delete(id);
+		if (activeIdRef.current === id) {
+			activeIdRef.current = null;
+			setActiveId(null);
+			setMobileView('list');
+			setMembersOpen(false);
+		}
+		if (text) setNotice(text);
 	}, []);
 
 	// --- Chargements REST ---------------------------------------------------
@@ -344,6 +405,34 @@ export function Chat() {
 						},
 					}));
 					break;
+				case 'conversation:created':
+					upsertConversation(frame.conversation);
+					// Le serveur abonne déjà la room ; on confirme sans risque.
+					socketRef.current?.send({
+						type: 'conversation:subscribe',
+						conversation_id: frame.conversation.id,
+					});
+					break;
+				case 'conversation:updated':
+					upsertConversation(frame.conversation);
+					break;
+				case 'conversation:removed': {
+					const removed = conversationsRef.current.find((c) => c.id === frame.conversation_id);
+					const title = removed ? conversationTitle(removed, userRef.current?.id) : 'la conversation';
+					dropConversation(
+						frame.conversation_id,
+						removed?.kind === 'group'
+							? `Vous ne faites plus partie du groupe « ${title} ».`
+							: undefined,
+					);
+					break;
+				}
+				case 'presence:snapshot':
+					setPresence(Object.fromEntries(frame.online_user_ids.map((id) => [id, 'online' as const])));
+					break;
+				case 'presence:update':
+					setPresence((current) => ({ ...current, [frame.user_id]: frame.status }));
+					break;
 				case 'error':
 					if (frame.code === 'resync_required') {
 						for (const id of Object.keys(threadsRef.current)) void catchUp(id);
@@ -355,7 +444,7 @@ export function Chat() {
 					break;
 			}
 		},
-		[catchUp, handleIncomingMessage, refreshConversations],
+		[catchUp, dropConversation, handleIncomingMessage, refreshConversations, upsertConversation],
 	);
 
 	// --- Démarrage : session, profil, conversations, WebSocket --------------
@@ -397,12 +486,15 @@ export function Chat() {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 
-	// Relit périodiquement la liste (nouvelles conversations créées par d'autres).
+	// Les nouvelles conversations arrivent par conversation:created ; la liste est
+	// relue à chaque (re)connexion du WebSocket (conversations:subscribed).
+
+	// Efface l'information passagère après quelques secondes.
 	useEffect(() => {
-		if (socketStatus !== 'open') return;
-		const timer = setInterval(() => void refreshConversations(), CONVERSATIONS_REFRESH_MS);
-		return () => clearInterval(timer);
-	}, [socketStatus, refreshConversations]);
+		if (!notice) return;
+		const timer = setTimeout(() => setNotice(''), 8000);
+		return () => clearTimeout(timer);
+	}, [notice]);
 
 	// Ouvre la conversation la plus récente sur bureau.
 	useEffect(() => {
@@ -485,6 +577,15 @@ export function Chat() {
 
 	function backToList() {
 		setMobileView('list');
+		setMembersOpen(false);
+	}
+
+	function toggleMembers(open: boolean) {
+		setMembersOpen(open);
+		// Le focus suit le panneau (le bouton n'est visible que sur petit écran).
+		requestAnimationFrame(() =>
+			(open ? membersCloseRef.current : membersToggleRef.current)?.focus(),
+		);
 	}
 
 	function handleCreated(conversation: Conversation) {
@@ -496,6 +597,46 @@ export function Chat() {
 		conversationIdsRef.current.add(conversation.id);
 		openConversation(conversation.id);
 	}
+
+	// --- Gestion du groupe ouvert ----------------------------------------------
+
+	/**
+	 * Exécute une action de groupe. Renvoie un message d'erreur, ou null en cas
+	 * de succès. `drop` : la conversation disparaît ensuite de mon écran.
+	 */
+	async function runGroupAction(
+		action: (id: string) => Promise<void>,
+		after: { drop: string } | 'refresh',
+	): Promise<string | null> {
+		if (!active) return 'Aucune conversation ouverte.';
+		const id = active.id;
+		try {
+			await action(id);
+		} catch (error) {
+			if (isUnauthorized(error)) return null;
+			return describeGroupError(error);
+		}
+		if (after === 'refresh') {
+			try {
+				// Le serveur envoie aussi conversation:updated ; on relit pour ne rien dépendre du socket.
+				upsertConversation(await getConversation(id));
+			} catch (error) {
+				isUnauthorized(error);
+			}
+		} else {
+			dropConversation(id, after.drop);
+		}
+		return null;
+	}
+
+	const groupActions: GroupActions = {
+		rename: (name) => runGroupAction((id) => renameGroup(id, name), 'refresh'),
+		removeMember: (userId) => runGroupAction((id) => removeParticipant(id, userId), 'refresh'),
+		changeRole: (userId, role) =>
+			runGroupAction((id) => changeParticipantRole(id, userId, role), 'refresh'),
+		leave: () => runGroupAction((id) => leaveGroup(id), { drop: 'Vous avez quitté le groupe.' }),
+		deleteGroup: () => runGroupAction((id) => deleteGroup(id), { drop: 'Le groupe a été supprimé.' }),
+	};
 
 	// --- Envoi --------------------------------------------------------------
 
@@ -547,28 +688,23 @@ export function Chat() {
 		if (lastMineIndex >= 0 && lastReadIndex >= lastMineIndex) seenMessageId = messages[lastMineIndex].id;
 	}
 
-	const statusLabel =
-		socketStatus === 'open'
-			? 'Connecté'
-			: socketStatus === 'connecting'
-				? 'Connexion…'
-				: 'Hors ligne, reconnexion…';
-
 	return (
 		<div class="chat">
-			<Header user={user} />
+			<Header user={user} connectionStatus={socketStatus} />
 
-			<div class={mobileView === 'list' ? 'chat-body is-list' : 'chat-body is-conversation'}>
+			<div
+				class={`chat-body ${mobileView === 'list' ? 'is-list' : 'is-conversation'}${membersOpen ? ' is-members-open' : ''}`}
+			>
 				<aside class="chat-sidebar">
 					<h2>Conversations</h2>
-					<p class={`chat-status is-${socketStatus}`} role="status">
-						<span aria-hidden="true" class="chat-status-dot" />
-						{statusLabel}
-					</p>
+					{notice && (
+						<p class="chat-notice" role="status">
+							{notice}
+						</p>
+					)}
 
 					{isCreating ? (
 						<NewConversationForm
-							currentUserId={myId ?? null}
 							onCreated={handleCreated}
 							onCancel={() => setIsCreating(false)}
 							onUnauthorized={isUnauthorized}
@@ -602,7 +738,7 @@ export function Chat() {
 									onClick={() => openConversation(c.id)}
 								>
 									<KindBadge kind={c.kind} />
-									<span class="chat-conversation-name">{conversationTitle(c)}</span>
+									<span class="chat-conversation-name">{conversationTitle(c, myId)}</span>
 									{(unread[c.id] ?? 0) > 0 && (
 										<span class="chat-unread" aria-label={`${unread[c.id]} non lu(s)`}>
 											{unread[c.id]}
@@ -628,8 +764,23 @@ export function Chat() {
 					</button>
 					<h2>
 						{active && <KindBadge kind={active.kind} />}
-						<span class="chat-title-text">{active ? conversationTitle(active) : 'ChatISEN'}</span>
+						<span class="chat-title-text">{active ? conversationTitle(active, myId) : 'ChatISEN'}</span>
 					</h2>
+					<button
+						type="button"
+						class="chat-members-toggle"
+						ref={membersToggleRef}
+						aria-label="Afficher les membres"
+						aria-expanded={membersOpen}
+						onClick={() => toggleMembers(!membersOpen)}
+					>
+						<svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22">
+							<circle cx="9" cy="8" r="3.5" fill="currentColor" />
+							<path d="M2 20a7 7 0 0 1 14 0z" fill="currentColor" />
+							<circle cx="17" cy="9" r="2.8" fill="currentColor" opacity="0.7" />
+							<path d="M15.5 14.2A6 6 0 0 1 22 20h-4.5a8.5 8.5 0 0 0-2-5.8z" fill="currentColor" opacity="0.7" />
+						</svg>
+					</button>
 
 					<ul class="chat-messages" ref={messagesRef} onScroll={handleScroll} aria-live="polite">
 						{!active && <li class="chat-empty">Choisissez ou créez une conversation.</li>}
@@ -661,7 +812,7 @@ export function Chat() {
 							const isMine = m.sender_id === myId;
 							return (
 								<li key={m.id} class={isMine ? 'chat-message is-mine' : 'chat-message'}>
-									{active?.kind === 'group' && <span class="chat-message-author">{senderLabel(m)}</span>}
+									{active?.kind === 'group' && <span class="chat-message-author">{senderLabel(m, active)}</span>}
 									<p>{m.content}</p>
 									<span class="chat-message-time">
 										<time dateTime={m.created_at}>{formatTime(m.created_at)}</time>
@@ -694,6 +845,18 @@ export function Chat() {
 						</button>
 					</form>
 				</section>
+
+				<MembersPanel
+					key={active?.id ?? 'none'}
+					conversation={active}
+					title={active ? conversationTitle(active, myId) : ''}
+					actions={groupActions}
+					me={user}
+					myStatus={socketStatus}
+					presence={presence}
+					onClose={() => toggleMembers(false)}
+					closeButtonRef={membersCloseRef}
+				/>
 			</div>
 		</div>
 	);

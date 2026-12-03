@@ -56,6 +56,7 @@
 }
 
 .topbar-avatar {
+	position: relative; /* repère de la pastille de statut */
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -107,6 +108,39 @@
 	outline-offset: 3px;
 }
 
+/* Pastille de statut (connexion temps réel), en bas à droite de l'avatar */
+.topbar-status-dot {
+	width: 12px;
+	height: 12px;
+	box-sizing: border-box;
+	border-radius: 50%;
+	background-color: var(--color-grey-border);
+}
+
+.topbar-avatar .topbar-status-dot {
+	position: absolute;
+	right: -3px;
+	bottom: -3px;
+	width: 14px;
+	height: 14px;
+	border: 2px solid var(--color-blue-dark);
+}
+
+.topbar-status-dot.is-open,
+.is-open > .topbar-status-dot {
+	background-color: var(--color-online);
+}
+
+.topbar-status-dot.is-connecting,
+.is-connecting > .topbar-status-dot {
+	background-color: var(--color-away);
+}
+
+.topbar-status-dot.is-closed,
+.is-closed > .topbar-status-dot {
+	background-color: var(--color-red);
+}
+
 /* --- Petit menu du profil ----------------------------------------------- */
 
 .topbar-menu {
@@ -132,25 +166,18 @@
 	font-weight: bold;
 }
 
+.topbar-menu-status {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: 4px !important;
+	font-size: 14px;
+}
+
 .topbar-menu-email {
 	margin-top: 4px;
 	font-size: 14px;
 	opacity: 0.8;
-}
-
-.topbar-menu-id {
-	margin-top: 10px !important;
-	font-size: 12px;
-}
-
-.topbar-menu-id code {
-	display: block;
-	margin-top: 4px;
-	padding: 4px 6px;
-	border-radius: 6px;
-	background-color: var(--color-grey-light);
-	font-size: 12px;
-	user-select: all;
 }
 
 /* --- Mobile -------------------------------------------------------------- */

@@ -21,6 +21,10 @@
 	--color-grey-light: #efefef; /* fond des cartes / formulaires */
 	--color-grey-border: #ccc; /* bordure des champs email / password */
 
+	/* Statuts de présence (pastilles « en ligne », « connexion », comme sur Discord) */
+	--color-online: #1f9d55;
+	--color-away: #f0b232;
+
 	/* Dégradé de fond des pages */
 	--gradient-page: linear-gradient(var(--color-blue-dark), var(--color-blue));
 

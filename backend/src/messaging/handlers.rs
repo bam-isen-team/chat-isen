@@ -1174,7 +1174,7 @@ pub(crate) async fn change_participant_role(
         }
     }
     transaction.execute(
-        "UPDATE conversation_participants SET role = $3::member_role WHERE conversation_id = $1 AND user_id = $2",
+        "UPDATE conversation_participants SET role = $3::text::member_role WHERE conversation_id = $1 AND user_id = $2",
         &[&conversation_id, &user_id, &request.role.as_db_value()],
     ).await.map_err(|err| db_error(err, "updating a participant role"))?;
     transaction

@@ -1,7 +1,7 @@
 use axum::{
     Router,
     extract::State,
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{Method, StatusCode, header},
     middleware,
     routing::{get, post},
 };
@@ -87,9 +87,11 @@ impl Modify for BearerAuth {
 /// Build the HTTP router and apply shared state and authentication policies.
 ///
 /// Messaging handlers validate the current token version and conversation
-/// membership themselves. CORS is limited to the local frontend origin and
-/// the HTTP methods and headers currently used by the API.
+/// membership themselves. CORS allows the local development frontend and the
+/// production Firebase Hosting frontend, with only the methods and headers
+/// currently used by the API.
 pub fn build_router(state: AppState) -> Router {
+    let allowed_origins = state.config.cors_allowed_origins.clone();
     // Only password/refresh operations consume these quotas; GET /auth/me is
     // authenticated but does not use the request-rate buckets.
     let limited_auth_routes = Router::new()
@@ -154,7 +156,7 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
         .layer(
             CorsLayer::new()
-                .allow_origin(HeaderValue::from_static("http://localhost:5173"))
+                .allow_origin(allowed_origins)
                 .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
                 .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]),
         )

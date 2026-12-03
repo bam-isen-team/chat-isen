@@ -3,7 +3,7 @@
 use axum::http::HeaderValue;
 use std::net::SocketAddr;
 
-/// Runtime settings required to connect to PostgreSQL, sign tokens, and bind HTTP.
+/// Runtime settings for PostgreSQL, token signing, HTTP binding, and CORS.
 pub struct Config {
     /// PostgreSQL connection URL. Keep credentials out of logs and responses.
     pub(crate) database_url: String,
@@ -29,7 +29,9 @@ impl Config {
     /// Read database, token, bind, and optional CORS settings from the environment.
     ///
     /// # Errors
-    /// Returns an error if a required variable is absent or a configured value is invalid.
+    /// `CORS_ALLOWED_ORIGINS` is a comma-separated list. When it is absent,
+    /// only the local Vite origin is allowed. Returns an error if a required
+    /// variable is absent or any configured value is invalid.
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         let mut config = Self::new(
             std::env::var("DATABASE_URL")?,

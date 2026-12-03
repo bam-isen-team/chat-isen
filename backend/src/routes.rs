@@ -87,9 +87,8 @@ impl Modify for BearerAuth {
 /// Build the HTTP router and apply shared state and authentication policies.
 ///
 /// Messaging handlers validate the current token version and conversation
-/// membership themselves. CORS allows the local development frontend and the
-/// production Firebase Hosting frontend, with only the methods and headers
-/// currently used by the API.
+/// membership themselves. CORS origins come from runtime configuration; the
+/// allowed methods and headers are limited to those currently used by the API.
 pub fn build_router(state: AppState) -> Router {
     let allowed_origins = state.config.cors_allowed_origins.clone();
     // Only password/refresh operations consume these quotas; GET /auth/me is

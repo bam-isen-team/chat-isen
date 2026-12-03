@@ -156,6 +156,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(
             CorsLayer::new()
                 .allow_origin(allowed_origins)
+                .allow_credentials(true)
                 .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
                 .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]),
         )

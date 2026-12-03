@@ -1,0 +1,233 @@
+/**
+ * Client HTTP de l'API ChatISEN (backend Rust).
+ *
+ * - L'access token (JWT court) est gardé en sessionStorage sous « access_token ».
+ * - Le refresh token est un cookie HttpOnly posé par le backend sur /auth/refresh :
+ *   le frontend ne le voit jamais, il appelle seulement POST /auth/refresh avec
+ *   credentials: 'include' quand l'access token a expiré (réponse 401).
+ */
+
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
+
+const TOKEN_KEY = 'access_token';
+
+// --- Types renvoyés par le backend ------------------------------------------
+
+export interface User {
+	id: string;
+	username: string;
+	email: string;
+	display_name: string;
+}
+
+export interface AuthResponse {
+	access_token: string;
+	user: User;
+}
+
+export interface Conversation {
+	id: string;
+	/** « private » (conversation directe) ou « group ». */
+	kind: string;
+	name: string | null;
+	created_by: string | null;
+	created_at: string;
+	updated_at: string;
+	/** Rôle de l'utilisateur courant : « admin » ou « member ». */
+	role: string;
+}
+
+export interface Message {
+	id: string;
+	conversation_id: string;
+	sender_id: string | null;
+	content: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface MessagesPage {
+	/** Du plus ancien au plus récent. */
+	messages: Message[];
+	has_more: boolean;
+	next_before_created_at: string | null;
+	next_before_id: string | null;
+}
+
+export interface MessagesSincePage {
+	messages: Message[];
+	has_more: boolean;
+	next_after_created_at: string | null;
+	next_after_id: string | null;
+}
+
+export interface HistoryCursor {
+	before_created_at: string;
+	before_id: string;
+}
+
+/** Erreur HTTP de l'API, avec le message `{"error": "..."}` du backend. */
+export class ApiError extends Error {
+	constructor(
+		public status: number,
+		message: string,
+	) {
+		super(message);
+		this.name = 'ApiError';
+	}
+}
+
+/** La session est perdue (access token invalide et refresh impossible). */
+export class UnauthorizedError extends ApiError {
+	constructor() {
+		super(401, 'unauthorized');
+		this.name = 'UnauthorizedError';
+	}
+}
+
+// --- Access token -----------------------------------------------------------
+
+export function getAccessToken(): string | null {
+	if (typeof sessionStorage === 'undefined') return null;
+	return sessionStorage.getItem(TOKEN_KEY);
+}
+
+export function setAccessToken(token: string) {
+	sessionStorage.setItem(TOKEN_KEY, token);
+}
+
+export function clearAccessToken() {
+	sessionStorage.removeItem(TOKEN_KEY);
+}
+
+// Un seul refresh à la fois : les requêtes qui reçoivent 401 en même temps
+// attendent le même appel (le backend fait tourner le refresh token à chaque usage).
+let refreshInFlight: Promise<boolean> | null = null;
+
+/** Demande un nouvel access token grâce au cookie de refresh. */
+export function refreshAccessToken(): Promise<boolean> {
+	if (!refreshInFlight) {
+		refreshInFlight = fetch(`${API_BASE_URL}/auth/refresh`, {
+			method: 'POST',
+			credentials: 'include',
+		})
+			.then(async (response) => {
+				if (!response.ok) return false;
+				const result: AuthResponse = await response.json();
+				setAccessToken(result.access_token);
+				return true;
+			})
+			.catch(() => false)
+			.finally(() => {
+				refreshInFlight = null;
+			});
+	}
+	return refreshInFlight;
+}
+
+async function errorFrom(response: Response): Promise<ApiError> {
+	const body = (await response.json().catch(() => null)) as { error?: string } | null;
+	return new ApiError(response.status, body?.error ?? `HTTP ${response.status}`);
+}
+
+/**
+ * Requête authentifiée : ajoute « Authorization: Bearer », tente un refresh
+ * sur 401 puis rejoue la requête une fois. Lève UnauthorizedError si la
+ * session ne peut pas être restaurée.
+ */
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+	const send = (token: string | null) => {
+		const headers = new Headers(init.headers);
+		if (token) headers.set('Authorization', `Bearer ${token}`);
+		if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+		return fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+	};
+
+	let response = await send(getAccessToken());
+	if (response.status === 401) {
+		if (!(await refreshAccessToken())) {
+			clearAccessToken();
+			throw new UnauthorizedError();
+		}
+		response = await send(getAccessToken());
+		if (response.status === 401) {
+			clearAccessToken();
+			throw new UnauthorizedError();
+		}
+	}
+
+	if (!response.ok) throw await errorFrom(response);
+	if (response.status === 204) return undefined as T;
+	return (await response.json()) as T;
+}
+
+// --- Endpoints --------------------------------------------------------------
+
+export function getMe(signal?: AbortSignal) {
+	return apiFetch<User>('/auth/me', { signal });
+}
+
+export async function logout() {
+	try {
+		// Révoque la famille de refresh tokens et efface le cookie côté backend.
+		await fetch(`${API_BASE_URL}/auth/logout`, { method: 'POST', credentials: 'include' });
+	} catch {
+		// Backend injoignable : la session locale est quand même effacée.
+	}
+	clearAccessToken();
+}
+
+export function listConversations(signal?: AbortSignal) {
+	return apiFetch<Conversation[]>('/conversations', { signal });
+}
+
+export function listMessages(conversationId: string, cursor?: HistoryCursor | null, limit = 50) {
+	const params = new URLSearchParams({ limit: String(limit) });
+	if (cursor) {
+		params.set('before_created_at', cursor.before_created_at);
+		params.set('before_id', cursor.before_id);
+	}
+	return apiFetch<MessagesPage>(`/conversations/${conversationId}/messages?${params}`);
+}
+
+export function listMessagesSince(conversationId: string, afterId: string, limit = 100) {
+	const params = new URLSearchParams({ after_id: afterId, limit: String(limit) });
+	return apiFetch<MessagesSincePage>(`/conversations/${conversationId}/messages/since?${params}`);
+}
+
+/** Envoi par REST : utilisé quand le WebSocket n'est pas connecté. */
+export function sendMessageRest(conversationId: string, content: string) {
+	return apiFetch<Message>(`/conversations/${conversationId}/messages`, {
+		method: 'POST',
+		body: JSON.stringify({ content }),
+	});
+}
+
+export function createDirectConversation(userId: string) {
+	return apiFetch<Conversation>('/conversations/direct', {
+		method: 'POST',
+		body: JSON.stringify({ user_id: userId }),
+	});
+}
+
+export function createGroupConversation(name: string | null, participantIds: string[]) {
+	return apiFetch<Conversation>('/conversations/groups', {
+		method: 'POST',
+		body: JSON.stringify({ name, participant_ids: participantIds }),
+	});
+}
+
+export function createWsTicket() {
+	return apiFetch<{ ticket: string; expires_in_seconds: number }>('/auth/ws-ticket', {
+		method: 'POST',
+	});
+}
+
+/** URL du WebSocket : même hôte que l'API, en ws:// ou wss://. */
+export function websocketUrl(): string {
+	const base = new URL(API_BASE_URL || window.location.origin, window.location.origin);
+	base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+	base.pathname = `${base.pathname.replace(/\/$/, '')}/ws`;
+	base.search = '';
+	return base.toString();
+}

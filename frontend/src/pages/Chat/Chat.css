@@ -85,6 +85,179 @@
 	font-weight: bold;
 }
 
+.chat-conversation {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.chat-conversation-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Type de conversation : privée ou groupe */
+.chat-kind {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 8px;
+	border-radius: 10px;
+	font-size: 12px;
+	font-weight: bold;
+	line-height: 1.4;
+}
+
+.chat-kind.is-private {
+	background-color: var(--color-grey-light);
+	color: var(--color-blue-dark);
+}
+
+.chat-kind.is-group {
+	background-color: var(--color-blue-dark);
+	color: var(--color-white);
+}
+
+/* Dans le bandeau rouge, le badge reste lisible sur fond blanc translucide */
+.chat-main h2 .chat-kind {
+	margin-right: 8px;
+	background-color: rgba(255, 255, 255, 0.2);
+	color: var(--color-white);
+	vertical-align: middle;
+}
+
+.chat-main h2 .chat-title-text {
+	vertical-align: middle;
+}
+
+/* Pastille du nombre de messages non lus */
+.chat-unread {
+	min-width: 22px;
+	padding: 2px 6px;
+	box-sizing: border-box;
+	border-radius: 11px;
+	background-color: var(--color-red);
+	color: var(--color-white);
+	font-size: 12px;
+	font-weight: bold;
+	text-align: center;
+}
+
+/* État de la connexion temps réel */
+.chat-status {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 0;
+	padding: 8px 15px 0;
+	font-size: 13px;
+}
+
+.chat-status-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background-color: var(--color-grey-border);
+}
+
+.chat-status.is-open .chat-status-dot {
+	background-color: #1f9d55; /* vert « connecté » */
+}
+
+.chat-status.is-closed .chat-status-dot {
+	background-color: var(--color-red);
+}
+
+/* Nouvelle conversation */
+.chat-new-toggle {
+	margin: 10px 10px 0;
+	padding: 10px;
+	border: none;
+	border-radius: 10px;
+	background-color: var(--color-blue-dark);
+	color: var(--color-white);
+	font-family: inherit;
+	font-size: 15px;
+	cursor: pointer;
+}
+
+.chat-new-toggle:hover {
+	background-color: var(--color-blue-hover-login);
+}
+
+.chat-new {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 10px 10px 0;
+	padding: 10px;
+	border-radius: 10px;
+	background-color: var(--color-white);
+	font-size: 14px;
+}
+
+.chat-new input {
+	padding: 8px;
+	border: 1px solid var(--color-grey-border);
+	border-radius: 8px;
+	font-family: inherit;
+	font-size: 14px;
+}
+
+.chat-new-error {
+	margin: 0;
+	color: var(--color-error);
+}
+
+.chat-new-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 4px;
+}
+
+.chat-new-actions button {
+	min-height: 36px;
+	padding: 6px 14px;
+	border: none;
+	border-radius: 8px;
+	background-color: var(--color-blue-dark);
+	color: var(--color-white);
+	font-family: inherit;
+	cursor: pointer;
+}
+
+.chat-new-actions button.is-secondary {
+	background-color: var(--color-grey-light);
+	color: var(--color-blue-dark);
+}
+
+.chat-new-actions button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+/* Bouton d'apparence lien (Réessayer, Messages précédents) */
+.chat-link {
+	padding: 0;
+	border: none;
+	background: none;
+	color: var(--color-red);
+	font-family: inherit;
+	font-size: inherit;
+	text-decoration: underline;
+	cursor: pointer;
+}
+
+.chat-link:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
 /* --- Conversation ouverte ------------------------------------------------ */
 
 .chat-main {
@@ -154,6 +327,19 @@
 	font-size: 12px;
 	text-align: right;
 	opacity: 0.7;
+}
+
+.chat-older {
+	align-self: center;
+	font-size: 14px;
+}
+
+.chat-error {
+	margin: 0;
+	padding: 8px 20px;
+	background-color: var(--color-white);
+	color: var(--color-error);
+	font-size: 14px;
 }
 
 /* --- Saisie d'un message ------------------------------------------------- */

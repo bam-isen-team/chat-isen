@@ -4,6 +4,8 @@
 //! messaging test requires `TEST_DATABASE_URL` to name a dedicated database
 //! ending in `_test` with migrations 001 through 003 applied; run it with
 //! `cargo test --test websocket_flows -- --ignored`.
+//! The cross-instance test also requires `TEST_REDIS_URL` to point to a
+//! dedicated Redis instance because it exercises the real Pub/Sub subscribers.
 
 use axum::{
     Router,
@@ -79,6 +81,65 @@ fn database_test_app() -> (Router, Pool) {
         build_router(AppState::new(pool.clone(), Arc::new(config))),
         pool,
     )
+}
+
+/// Build two independent WebSocket applications connected to the same test services.
+fn cross_instance_test_apps() -> (Router, Router, Pool) {
+    dotenvy::dotenv().ok();
+    let database_url = env::var("TEST_DATABASE_URL")
+        .expect("set TEST_DATABASE_URL to a dedicated PostgreSQL test database");
+    let redis_url =
+        env::var("TEST_REDIS_URL").expect("set TEST_REDIS_URL to a dedicated Redis test instance");
+    let pg_config: tokio_postgres::Config = database_url
+        .parse()
+        .expect("TEST_DATABASE_URL must be a valid PostgreSQL URL");
+    assert!(
+        pg_config
+            .get_dbname()
+            .unwrap_or_default()
+            .ends_with("_test"),
+        "refusing to run WebSocket integration tests unless database name ends in _test"
+    );
+    let pool = Pool::builder(Manager::new(pg_config, tokio_postgres::NoTls))
+        .max_size(6)
+        .build()
+        .expect("build shared test database pool");
+    let make_config = || {
+        Config::new(
+            database_url.clone(),
+            TEST_JWT_SECRET.to_owned(),
+            "127.0.0.1:0".parse().expect("valid bind address"),
+        )
+        .with_redis_url(redis_url.clone())
+        .expect("valid test Redis URL")
+    };
+    let app_a = build_router(AppState::new(pool.clone(), Arc::new(make_config())));
+    let app_b = build_router(AppState::new(pool.clone(), Arc::new(make_config())));
+    (app_a, app_b, pool)
+}
+
+/// Wait until a backend has both Redis publisher and subscriber connections ready.
+async fn wait_for_redis(app: &Router) {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/health/redis")
+                        .body(Body::empty())
+                        .expect("build Redis health request"),
+                )
+                .await
+                .expect("Redis health response");
+            if response.status() == StatusCode::OK {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("backend Redis publisher and subscriber become healthy");
 }
 
 /// Start an Axum router on an ephemeral local port and return its task handle.
@@ -517,6 +578,136 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
         .await
         .expect("close Mallory socket");
     server_task.abort();
+    cleanup(&pool, &[alice_id, bob_id, mallory_id]).await;
+}
+
+#[rstest]
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and TEST_REDIS_URL with an isolated test database and Redis"]
+/// Verify authorized messages and receipts cross between two real WebSocket servers once each.
+async fn redis_relays_messages_and_receipts_between_websocket_instances_once() {
+    let (app_a, app_b, pool) = cross_instance_test_apps();
+    let (alice_id, alice_token) = create_user(&pool).await;
+    let (bob_id, bob_token) = create_user(&pool).await;
+    let (mallory_id, mallory_token) = create_user(&pool).await;
+
+    let conversation = app_a
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/conversations/direct",
+            &alice_token,
+            json!({"user_id": bob_id}),
+        ))
+        .await
+        .expect("create direct conversation");
+    assert_eq!(conversation.status(), StatusCode::OK);
+    let conversation_id = response_json(conversation).await["id"]
+        .as_str()
+        .expect("conversation UUID")
+        .to_owned();
+
+    wait_for_redis(&app_a).await;
+    wait_for_redis(&app_b).await;
+    let (address_a, server_a) = start_server(app_a.clone()).await;
+    let (address_b, server_b) = start_server(app_b.clone()).await;
+    let (mut alice, alice_rooms, _) = connect_authenticated(address_a, &app_a, &alice_token).await;
+    let (mut bob, bob_rooms, _) = connect_authenticated(address_b, &app_b, &bob_token).await;
+    let (mut mallory, mallory_rooms, _) =
+        connect_authenticated(address_b, &app_b, &mallory_token).await;
+    assert!(alice_rooms.contains(&conversation_id));
+    assert!(bob_rooms.contains(&conversation_id));
+    assert!(!mallory_rooms.contains(&conversation_id));
+
+    alice
+        .send(Message::Text(
+            json!({
+                "type": "message:send",
+                "conversation_id": conversation_id,
+                "content": "cross-instance message"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send message through instance A");
+    let alice_message = receive_json(&mut alice).await;
+    let bob_message = receive_json(&mut bob).await;
+    assert_eq!(alice_message["type"], "message:new");
+    assert_eq!(bob_message["type"], "message:new");
+    assert_eq!(alice_message["message"]["id"], bob_message["message"]["id"]);
+    assert!(
+        timeout(Duration::from_millis(300), alice.next())
+            .await
+            .is_err(),
+        "the sending socket must not receive a duplicate self-echo"
+    );
+    assert!(
+        timeout(Duration::from_millis(300), bob.next())
+            .await
+            .is_err(),
+        "the remote participant must receive one copy"
+    );
+    assert!(
+        timeout(Duration::from_millis(300), mallory.next())
+            .await
+            .is_err(),
+        "a non-participant must not receive the conversation event"
+    );
+
+    let message_id = alice_message["message"]["id"]
+        .as_str()
+        .expect("message UUID")
+        .to_owned();
+    bob.send(Message::Text(
+        json!({
+            "type": "message:delivered",
+            "conversation_id": conversation_id,
+            "message_id": message_id
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("send delivery receipt through instance B");
+    let bob_receipt = receive_json(&mut bob).await;
+    let alice_receipt = receive_json(&mut alice).await;
+    assert_eq!(bob_receipt["type"], "message:delivered");
+    assert_eq!(alice_receipt["type"], "message:delivered");
+    assert_eq!(bob_receipt["message_id"], alice_receipt["message_id"]);
+    assert_eq!(bob_receipt["user_id"], bob_id.to_string());
+    assert!(
+        timeout(Duration::from_millis(300), alice.next())
+            .await
+            .is_err(),
+        "the remote receipt must not be duplicated"
+    );
+    assert!(
+        timeout(Duration::from_millis(300), bob.next())
+            .await
+            .is_err(),
+        "the receipt sender must not receive a duplicate self-echo"
+    );
+    assert!(
+        timeout(Duration::from_millis(300), mallory.next())
+            .await
+            .is_err(),
+        "a non-participant must not receive the receipt"
+    );
+
+    alice
+        .send(Message::Close(None))
+        .await
+        .expect("close Alice WebSocket");
+    bob.send(Message::Close(None))
+        .await
+        .expect("close Bob WebSocket");
+    mallory
+        .send(Message::Close(None))
+        .await
+        .expect("close Mallory WebSocket");
+    server_a.abort();
+    server_b.abort();
     cleanup(&pool, &[alice_id, bob_id, mallory_id]).await;
 }
 

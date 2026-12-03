@@ -14,14 +14,15 @@ Requirements: Docker with the Compose plugin.
    cp .env.example .env
    ```
 
-2. Build and start the backend and PostgreSQL:
+2. Build and start the backend, PostgreSQL, and Redis Pub/Sub:
 
    ```sh
    docker compose up --build
    ```
 
    The API is available at <http://localhost:3000>, its database-backed health
-   endpoint is <http://localhost:3000/health>, and Swagger UI is at
+   endpoint is <http://localhost:3000/health>, Redis health is at
+   <http://localhost:3000/health/redis>, and Swagger UI is at
    <http://localhost:3000/docs>. PostgreSQL is exposed on port 5432 by default.
    Set `BACKEND_PORT` or `POSTGRES_PORT` in `.env` if those ports are already
    in use. The backend source directory is mounted into the development
@@ -49,3 +50,17 @@ Requirements: Docker with the Compose plugin.
 The checked-in `.env.example` contains local development credentials only.
 Keep real `.env` values private and replace the sample JWT signing secret for
 any shared environment.
+
+## Cross-instance WebSocket integration test
+
+The Redis WebSocket integration test starts two backend servers against a
+dedicated PostgreSQL database whose name ends in `_test` and a dedicated Redis
+instance. Apply migrations 001 through 003 before running it:
+
+```sh
+TEST_DATABASE_URL="postgres://<test-user>:<test-password>@localhost:5432/chatisen_test" \
+TEST_REDIS_URL="redis://localhost:6379/" \
+cargo test --manifest-path backend/Cargo.toml --test websocket_flows \
+  redis_relays_messages_and_receipts_between_websocket_instances_once \
+  -- --ignored --exact
+```

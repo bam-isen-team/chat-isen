@@ -99,6 +99,41 @@
 	white-space: nowrap;
 }
 
+/* Type de conversation : privée ou groupe */
+.chat-kind {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 8px;
+	border-radius: 10px;
+	font-size: 12px;
+	font-weight: bold;
+	line-height: 1.4;
+}
+
+.chat-kind.is-private {
+	background-color: var(--color-grey-light);
+	color: var(--color-blue-dark);
+}
+
+.chat-kind.is-group {
+	background-color: var(--color-blue-dark);
+	color: var(--color-white);
+}
+
+/* Dans le bandeau rouge, le badge reste lisible sur fond blanc translucide */
+.chat-main h2 .chat-kind {
+	margin-right: 8px;
+	background-color: rgba(255, 255, 255, 0.2);
+	color: var(--color-white);
+	vertical-align: middle;
+}
+
+.chat-main h2 .chat-title-text {
+	vertical-align: middle;
+}
+
 /* Pastille du nombre de messages non lus */
 .chat-unread {
 	min-width: 22px;

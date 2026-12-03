@@ -61,6 +61,31 @@ function sortConversations(list: Conversation[]): Conversation[] {
 	return [...list].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
 }
 
+/** Icône et libellé qui distinguent une conversation privée d'un groupe. */
+function KindBadge({ kind }: { kind: string }) {
+	const isGroup = kind === 'group';
+	return (
+		<span class={isGroup ? 'chat-kind is-group' : 'chat-kind is-private'}>
+			<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16">
+				{isGroup ? (
+					<>
+						<circle cx="9" cy="8" r="3.5" fill="currentColor" />
+						<path d="M2 20a7 7 0 0 1 14 0z" fill="currentColor" />
+						<circle cx="17" cy="9" r="2.8" fill="currentColor" opacity="0.7" />
+						<path d="M15.5 14.2A6 6 0 0 1 22 20h-4.5a8.5 8.5 0 0 0-2-5.8z" fill="currentColor" opacity="0.7" />
+					</>
+				) : (
+					<>
+						<circle cx="12" cy="8" r="4" fill="currentColor" />
+						<path d="M4 21a8 8 0 0 1 16 0z" fill="currentColor" />
+					</>
+				)}
+			</svg>
+			<span class="chat-kind-label">{isGroup ? 'Groupe' : 'Privé'}</span>
+		</span>
+	);
+}
+
 function conversationTitle(c: Conversation): string {
 	if (c.name) return c.name;
 	// Le backend ne renvoie pas les participants : pas de nom à afficher pour une
@@ -576,6 +601,7 @@ export function Chat() {
 									aria-current={c.id === activeId ? 'true' : undefined}
 									onClick={() => openConversation(c.id)}
 								>
+									<KindBadge kind={c.kind} />
 									<span class="chat-conversation-name">{conversationTitle(c)}</span>
 									{(unread[c.id] ?? 0) > 0 && (
 										<span class="chat-unread" aria-label={`${unread[c.id]} non lu(s)`}>
@@ -600,7 +626,10 @@ export function Chat() {
 							<path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
 						</svg>
 					</button>
-					<h2>{active ? conversationTitle(active) : 'ChatISEN'}</h2>
+					<h2>
+						{active && <KindBadge kind={active.kind} />}
+						<span class="chat-title-text">{active ? conversationTitle(active) : 'ChatISEN'}</span>
+					</h2>
 
 					<ul class="chat-messages" ref={messagesRef} onScroll={handleScroll} aria-live="polite">
 						{!active && <li class="chat-empty">Choisissez ou créez une conversation.</li>}

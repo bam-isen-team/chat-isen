@@ -1,4 +1,4 @@
-//! In-process messaging events published after successful database commits.
+//! Messaging events sent to local WebSocket connections and optional Redis peers.
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use crate::redis_bus::RedisRuntime;
 
 use super::handlers::{ConversationResponse, MessageResponse};
 
-/// Maximum number of committed message events buffered for slow subscribers.
+/// Maximum number of messaging events buffered for slow local subscribers.
 const MESSAGE_EVENT_CAPACITY: usize = 256;
 /// Maximum local events waiting to be published while Redis is responsive.
 const REDIS_PUBLISH_QUEUE_CAPACITY: usize = 256;
@@ -89,7 +89,20 @@ pub(crate) struct PresenceUpdatedEvent {
     pub(crate) online: bool,
 }
 
-/// Event published by a messaging operation after its database transaction commits.
+/// Ephemeral typing state broadcast to the other participants in one room.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct TypingUpdatedEvent {
+    /// Conversation room where the participant is typing.
+    pub(crate) conversation_id: Uuid,
+    /// Authenticated participant whose typing state changed.
+    pub(crate) user_id: Uuid,
+    /// Other conversation participants authorized to receive the state.
+    pub(crate) recipient_ids: Vec<Uuid>,
+    /// Whether the participant started or stopped typing.
+    pub(crate) is_typing: bool,
+}
+
+/// Event consumed by local WebSocket connections and optionally relayed through Redis.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "event", rename_all = "snake_case")]
 pub(crate) enum MessagingEvent {
@@ -103,6 +116,8 @@ pub(crate) enum MessagingEvent {
     ConversationRemoved(ConversationRemovedEvent),
     /// A user's online state changed.
     PresenceUpdated(PresenceUpdatedEvent),
+    /// A participant's ephemeral typing state changed.
+    TypingUpdated(TypingUpdatedEvent),
 }
 
 /// One Redis message tagged with its originating backend instance.
@@ -110,7 +125,7 @@ pub(crate) enum MessagingEvent {
 struct RedisEventEnvelope {
     /// Origin used to suppress the event's echo back to its publisher.
     origin: Uuid,
-    /// Persisted event delivered to local WebSocket connections.
+    /// Application event delivered to local WebSocket connections.
     event: MessagingEvent,
 }
 
@@ -350,6 +365,18 @@ mod tests {
 
         assert!(!is_redis_relayable(&event));
         assert!(is_redis_relayable(&receipt_event()));
+    }
+
+    #[rstest]
+    fn relays_typing_state_through_redis() {
+        let event = MessagingEvent::TypingUpdated(super::TypingUpdatedEvent {
+            conversation_id: Uuid::from_u128(1),
+            user_id: Uuid::from_u128(2),
+            recipient_ids: vec![Uuid::from_u128(3)],
+            is_typing: true,
+        });
+
+        assert!(is_redis_relayable(&event));
     }
 
     #[rstest]

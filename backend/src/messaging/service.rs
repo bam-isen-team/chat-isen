@@ -5,7 +5,9 @@ use uuid::Uuid;
 use crate::{auth::identity::AuthIdentity, error::AppError, state::AppState};
 
 use super::{
-    events::{MessageCreatedEvent, MessageReceiptEvent, MessagingEvent, ReceiptKind},
+    events::{
+        MessageCreatedEvent, MessageReceiptEvent, MessagingEvent, ReceiptKind, TypingUpdatedEvent,
+    },
     handlers::{MESSAGE_CONTENT_MAX, db_error, ensure_participant, validate_identity},
     repository,
 };
@@ -72,6 +74,47 @@ pub(crate) async fn record_receipt(
             .publish(MessagingEvent::ReceiptUpdated(event.clone()));
     }
     Ok(event)
+}
+
+/// Publish an ephemeral typing state to the other authorized room members.
+///
+/// The caller's current token version and conversation membership are checked
+/// for every update. Typing state is not persisted.
+pub(crate) async fn publish_typing(
+    state: &AppState,
+    identity: AuthIdentity,
+    conversation_id: Uuid,
+    is_typing: bool,
+) -> Result<(), AppError> {
+    validate_identity(state, identity).await?;
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| db_error(error, "checking out a database connection"))?;
+    let rows = client
+        .query(
+            "SELECT user_id FROM conversation_participants \
+             WHERE conversation_id = $1 ORDER BY user_id",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|error| db_error(error, "checking conversation membership for typing"))?;
+    let mut recipient_ids: Vec<Uuid> = rows.iter().map(|row| row.get("user_id")).collect();
+    if !recipient_ids.contains(&identity.user_id) {
+        return Err(AppError::Forbidden);
+    }
+    recipient_ids.retain(|user_id| *user_id != identity.user_id);
+
+    let _has_active_subscribers = state
+        .messaging_events
+        .publish(MessagingEvent::TypingUpdated(TypingUpdatedEvent {
+            conversation_id,
+            user_id: identity.user_id,
+            recipient_ids,
+            is_typing,
+        }));
+    Ok(())
 }
 
 /// Load all conversation rooms the authenticated user may join.

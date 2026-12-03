@@ -19,6 +19,7 @@ use backend::{
 use deadpool_postgres::{Manager, Pool};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
+use rstest::rstest;
 use serde_json::{Value, json};
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
@@ -255,6 +256,7 @@ async fn websocket_rejects_an_invalid_ticket() {
     server_task.abort();
 }
 
+#[rstest]
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and migrations 001 through 003"]
 /// Verify authorized broadcasts, durable receipts, room restoration, and catch-up.
@@ -316,6 +318,55 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
         .to_owned();
     assert!(
         timeout(Duration::from_millis(250), mallory.next())
+            .await
+            .is_err()
+    );
+
+    alice
+        .send(Message::Text(
+            json!({
+                "type": "typing",
+                "conversation_id": conversation_id,
+                "is_typing": true
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send typing state");
+    let bob_typing = receive_json(&mut bob).await;
+    assert_eq!(bob_typing["type"], "typing");
+    assert_eq!(bob_typing["conversation_id"], conversation_id);
+    assert_eq!(bob_typing["user_id"], alice_id.to_string());
+    assert_eq!(bob_typing["is_typing"], true);
+    assert!(
+        timeout(Duration::from_millis(250), alice.next())
+            .await
+            .is_err()
+    );
+    assert!(
+        timeout(Duration::from_millis(250), mallory.next())
+            .await
+            .is_err()
+    );
+
+    mallory
+        .send(Message::Text(
+            json!({
+                "type": "typing",
+                "conversation_id": conversation_id,
+                "is_typing": true
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send unauthorized typing state");
+    let unauthorized_typing = receive_json(&mut mallory).await;
+    assert_eq!(unauthorized_typing["type"], "error");
+    assert_eq!(unauthorized_typing["code"], "forbidden");
+    assert!(
+        timeout(Duration::from_millis(250), bob.next())
             .await
             .is_err()
     );

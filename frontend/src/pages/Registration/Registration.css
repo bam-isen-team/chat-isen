@@ -107,6 +107,11 @@
 	border-color: var(--color-red);
 }
 
+/* Confirmation du mot de passe différente du mot de passe */
+.registration-input[aria-invalid='true'] {
+	border-color: var(--color-red);
+}
+
 /* --- Messages d'erreur / de succès -------------------------------------- */
 
 .registration-message {

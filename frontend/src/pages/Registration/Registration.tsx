@@ -24,6 +24,9 @@ export function Registration() {
     const [errorMessage, setErrorMessage] = useState('');
     const [successMessage, setSuccessMessage] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [password, setPassword] = useState('');
+    const [confirmPassword, setConfirmPassword] = useState('');
+    const passwordsMismatch = confirmPassword !== '' && confirmPassword !== password;
     const { route } = useLocation();
 
     async function handleSubmit(event: TargetedSubmitEvent<HTMLFormElement>) {
@@ -32,6 +35,13 @@ export function Registration() {
 
         setErrorMessage('');
         setSuccessMessage('');
+
+        // Garde-fou : on n'appelle jamais l'API si les deux mots de passe diffèrent.
+        if (password !== confirmPassword) {
+            document.getElementById('registration-confirm-password')?.focus();
+            return;
+        }
+
         setIsSubmitting(true);
 
         try {
@@ -41,7 +51,7 @@ export function Registration() {
                 body: JSON.stringify({
                     username: formData.get('username')?.toString() ?? '',
                     email: formData.get('email')?.toString() ?? '',
-                    password: formData.get('password')?.toString() ?? '',
+                    password,
                 }),
             });
 
@@ -108,7 +118,34 @@ export function Registration() {
                             name="password"
                             autoComplete="new-password"
                             required
+                            value={password}
+                            onInput={(event) => setPassword(event.currentTarget.value)}
                         />
+                        <label class="registration-label" for="registration-confirm-password">
+                            Confirm password:
+                        </label>
+                        {/* Pas d'attribut name : ce champ n'est jamais envoyé au backend. */}
+                        <input
+                            class="registration-input"
+                            type="password"
+                            id="registration-confirm-password"
+                            autoComplete="new-password"
+                            required
+                            value={confirmPassword}
+                            onInput={(event) => setConfirmPassword(event.currentTarget.value)}
+                            aria-invalid={passwordsMismatch}
+                            aria-describedby={passwordsMismatch ? 'registration-confirm-password-error' : undefined}
+                        />
+                        <div aria-live="polite">
+                            {passwordsMismatch && (
+                                <p
+                                    class="registration-message registration-message--error"
+                                    id="registration-confirm-password-error"
+                                >
+                                    Passwords do not match.
+                                </p>
+                            )}
+                        </div>
                         {errorMessage && (
                             <p class="registration-message registration-message--error" role="alert">
                                 {errorMessage}
@@ -119,7 +156,7 @@ export function Registration() {
                                 {successMessage}
                             </p>
                         )}
-                        <button class="registration-button" type="submit" disabled={isSubmitting}>
+                        <button class="registration-button" type="submit" disabled={isSubmitting || passwordsMismatch}>
                             {isSubmitting ? 'Registering...' : 'Register'}
                         </button>
                         <h2 class="registration-switch">

@@ -1,47 +1,23 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import Logo from '../assets/chat-isen-logo.png';
+import { logout, type User } from '../api/client';
 import './Header.css';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
-
-interface CurrentUser {
-	username: string;
-	email: string;
-	display_name: string;
+interface Props {
+	/** Utilisateur connecté (GET /auth/me), chargé par la page de chat. */
+	user: User | null;
 }
 
 /**
  * Barre flottante en haut de la page de chat : logo à gauche,
  * bouton profil et bouton de déconnexion à droite.
  */
-export function Header() {
+export function Header({ user }: Props) {
 	const { route } = useLocation();
-	const [user, setUser] = useState<CurrentUser | null>(null);
 	const [isMenuOpen, setIsMenuOpen] = useState(false);
 	const [isLoggingOut, setIsLoggingOut] = useState(false);
 	const profileRef = useRef<HTMLDivElement>(null);
-
-	// Profil de l'utilisateur connecté (GET /auth/me), pour l'initiale de l'avatar.
-	useEffect(() => {
-		const token = sessionStorage.getItem('access_token');
-		if (!token) return;
-
-		const controller = new AbortController();
-		fetch(`${API_BASE_URL}/auth/me`, {
-			headers: { Authorization: `Bearer ${token}` },
-			signal: controller.signal,
-		})
-			.then((response) => (response.ok ? response.json() : null))
-			.then((result: CurrentUser | null) => {
-				if (result) setUser(result);
-			})
-			.catch(() => {
-				// Pas de profil : l'avatar garde son icône par défaut.
-			});
-
-		return () => controller.abort();
-	}, []);
 
 	// Ferme le menu profil sur Échap ou sur un clic en dehors.
 	useEffect(() => {
@@ -64,13 +40,8 @@ export function Header() {
 
 	async function handleLogout() {
 		setIsLoggingOut(true);
-		try {
-			// Révoque le refresh token côté backend ; on déconnecte même si l'appel échoue.
-			await fetch(`${API_BASE_URL}/auth/logout`, { method: 'POST', credentials: 'include' });
-		} catch {
-			// Backend injoignable : la session locale est quand même effacée.
-		}
-		sessionStorage.removeItem('access_token');
+		// Révoque le refresh token côté backend et efface l'access token local.
+		await logout();
 		route('/');
 	}
 
@@ -109,6 +80,12 @@ export function Header() {
 						<div class="topbar-menu" id="topbar-profile-menu">
 							<p class="topbar-menu-name">{name || 'Utilisateur'}</p>
 							{user?.email && <p class="topbar-menu-email">{user.email}</p>}
+							{user?.id && (
+								<p class="topbar-menu-id">
+									Votre identifiant (à partager pour être ajouté à une conversation) :
+									<code>{user.id}</code>
+								</p>
+							)}
 						</div>
 					)}
 				</div>

@@ -37,6 +37,7 @@ export function Registration() {
         try {
             const response = await fetch(`${API_BASE_URL}/auth/register`, {
                 method: 'POST',
+                credentials: 'include',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     username: formData.get('username')?.toString() ?? '',
@@ -48,7 +49,10 @@ export function Registration() {
             if (response.status === 201) {
                 const result: RegistrationResponse = await response.json();
                 setSuccessMessage(`Registration successful. Welcome, ${result.user.display_name}!`);
+                // Le backend connecte directement le nouvel utilisateur.
+                sessionStorage.setItem('access_token', result.access_token);
                 route('/chat');
+                return;
             }
 
             if (response.status === 400) {

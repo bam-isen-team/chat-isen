@@ -35,6 +35,8 @@ export function Login() {
 		try {
 			const response = await fetch(`${API_BASE_URL}/auth/login`, {
 				method: 'POST',
+				// Laisse le navigateur enregistrer le cookie HttpOnly du refresh token.
+				credentials: 'include',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					email: formData.get('email')?.toString() ?? '',

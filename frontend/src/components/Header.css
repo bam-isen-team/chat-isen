@@ -138,6 +138,21 @@
 	opacity: 0.8;
 }
 
+.topbar-menu-id {
+	margin-top: 10px !important;
+	font-size: 12px;
+}
+
+.topbar-menu-id code {
+	display: block;
+	margin-top: 4px;
+	padding: 4px 6px;
+	border-radius: 6px;
+	background-color: var(--color-grey-light);
+	font-size: 12px;
+	user-select: all;
+}
+
 /* --- Mobile -------------------------------------------------------------- */
 
 @media (max-width: 600px) {

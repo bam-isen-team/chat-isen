@@ -41,19 +41,25 @@ trap 'rm -f "$SECRETS_FILE"' EXIT
 ACCESS_TOKEN="$(curl --fail --silent --show-error \
   -H 'Metadata-Flavor: Google' \
   'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token' \
-  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')"
+  | sed -n 's/.*"access_token":[[:space:]]*"\([^"]*\)".*/\1/p')"
 
 read_secret() {
   curl --fail --silent --show-error \
     -H "Authorization: Bearer $ACCESS_TOKEN" \
     "https://secretmanager.googleapis.com/v1/projects/$PROJECT_ID/secrets/$1/versions/latest:access" \
-    | sed -n 's/.*"data":"\([^"]*\)".*/\1/p' \
+    | sed -n 's/.*"data":[[:space:]]*"\([^"]*\)".*/\1/p' \
     | base64 --decode
 }
 
 DATABASE_URL="$(read_secret "$DATABASE_SECRET")"
 JWT_SECRET_VALUE="$(read_secret "$JWT_SECRET")"
 CORS_ALLOWED_ORIGINS_VALUE="$(read_secret "$CORS_SECRET")"
+
+if [[ -z "$DATABASE_URL" || -z "$JWT_SECRET_VALUE" || -z "$CORS_ALLOWED_ORIGINS_VALUE" ]]; then
+  echo "One or more secrets resolved to an empty value" >&2
+  exit 1
+fi
+
 printf 'DATABASE_URL=%s\nJWT_SECRET=%s\nCORS_ALLOWED_ORIGINS=%s\n' \
   "$DATABASE_URL" "$JWT_SECRET_VALUE" "$CORS_ALLOWED_ORIGINS_VALUE" > "$SECRETS_FILE"
 unset ACCESS_TOKEN DATABASE_URL JWT_SECRET_VALUE CORS_ALLOWED_ORIGINS_VALUE

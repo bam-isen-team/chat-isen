@@ -737,6 +737,27 @@
 	padding-left: 56px;
 }
 
+/* Les trois bandeaux rouges ont exactement la même hauteur, quel que soit leur contenu
+   (le badge Privé / Groupe du bandeau central est plus haut que du texte seul). */
+.chat-sidebar h2,
+.chat-main h2,
+.chat-members h2 {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	height: 56px;
+	padding-top: 0;
+	padding-bottom: 0;
+}
+
+.chat-main h2 .chat-title-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 /* ... et, dans la conversation, aux deux boutons d'appel (2 × 44 px) en plus. */
 .chat-main h2 {
 	padding-right: 144px;

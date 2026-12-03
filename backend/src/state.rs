@@ -2,6 +2,7 @@
 
 use crate::config::Config;
 use crate::messaging::MessagingEventBus;
+use crate::redis_bus::RedisRuntime;
 use crate::websocket::{PresenceStore, WsTicketStore};
 
 /// Cloneable application state containing the database pool and runtime configuration.
@@ -15,6 +16,8 @@ pub struct AppState {
     pub(crate) ws_tickets: std::sync::Arc<WsTicketStore>,
     /// Broadcast channel for messages committed by the messaging module.
     pub(crate) messaging_events: MessagingEventBus,
+    /// Redis publisher lifecycle and connection health for cross-instance events.
+    pub(crate) redis: RedisRuntime,
     /// Process-local authenticated WebSocket connection counts by user.
     pub(crate) presence: std::sync::Arc<PresenceStore>,
 }
@@ -22,11 +25,14 @@ pub struct AppState {
 impl AppState {
     /// Create request state from a connection pool and shared configuration.
     pub fn new(pool: deadpool_postgres::Pool, config: std::sync::Arc<Config>) -> Self {
+        let redis = RedisRuntime::new(config.redis_url.as_deref())
+            .expect("REDIS_URL was validated while loading configuration");
         Self {
             pool,
             config,
             ws_tickets: std::sync::Arc::new(WsTicketStore::default()),
             messaging_events: MessagingEventBus::default(),
+            redis,
             presence: std::sync::Arc::new(PresenceStore::default()),
         }
     }

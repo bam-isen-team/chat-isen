@@ -4,6 +4,7 @@ import { useLocation } from 'preact-iso';
 import './Chat.css';
 import { Header } from '../../components/Header';
 import { NewConversationForm } from './NewConversationForm';
+import { MembersPanel, participantName, type PresenceMap } from './MembersPanel';
 import {
 	ApiError,
 	clearAccessToken,
@@ -86,17 +87,18 @@ function KindBadge({ kind }: { kind: string }) {
 	);
 }
 
-function conversationTitle(c: Conversation): string {
+function conversationTitle(c: Conversation, myId: string | undefined): string {
 	if (c.name) return c.name;
-	// Le backend ne renvoie pas les participants : pas de nom à afficher pour une
-	// conversation directe sans nom.
+	// Conversation directe : le nom de l'autre participant, si le backend le fournit.
+	const other = c.participants?.find((p) => p.user_id !== myId);
+	if (c.kind !== 'group' && other) return participantName(other);
 	return c.kind === 'group' ? 'Groupe sans nom' : 'Conversation privée';
 }
 
-function senderLabel(message: Message): string {
-	// Le backend ne renvoie que sender_id (pas de nom d'utilisateur).
+function senderLabel(message: Message, names: Map<string, string>): string {
 	if (!message.sender_id) return 'Compte supprimé';
-	return `Membre ${message.sender_id.slice(0, 8)}`;
+	// Sans liste de participants, le backend ne donne que l'identifiant.
+	return names.get(message.sender_id) ?? `Membre ${message.sender_id.slice(0, 8)}`;
 }
 
 function formatTime(iso: string): string {
@@ -120,6 +122,10 @@ export function Chat() {
 	/** Dernier message lu par chaque autre participant : conversation → utilisateur → message. */
 	const [readMarkers, setReadMarkers] = useState<Record<string, Record<string, string>>>({});
 	const [socketStatus, setSocketStatus] = useState<SocketStatus>('connecting');
+	/** Présence des autres utilisateurs (null tant que le serveur n'en envoie pas). */
+	const [presence, setPresence] = useState<PresenceMap>(null);
+	/** Panneau des membres ouvert (seulement utile sur petit écran : toujours visible sur grand écran). */
+	const [membersOpen, setMembersOpen] = useState(false);
 	const [errorMessage, setErrorMessage] = useState('');
 	const [draft, setDraft] = useState('');
 	const [isSending, setIsSending] = useState(false);
@@ -129,6 +135,8 @@ export function Chat() {
 	const [mobileView, setMobileView] = useState<'list' | 'conversation'>('list');
 
 	const backButtonRef = useRef<HTMLButtonElement>(null);
+	const membersToggleRef = useRef<HTMLButtonElement>(null);
+	const membersCloseRef = useRef<HTMLButtonElement>(null);
 	const activeConversationRef = useRef<HTMLButtonElement>(null);
 	const messagesRef = useRef<HTMLUListElement>(null);
 	const socketRef = useRef<ChatSocket | null>(null);
@@ -344,6 +352,12 @@ export function Chat() {
 						},
 					}));
 					break;
+				case 'presence:snapshot':
+					setPresence(Object.fromEntries(frame.online_user_ids.map((id) => [id, 'online' as const])));
+					break;
+				case 'presence:update':
+					setPresence((current) => ({ ...current, [frame.user_id]: frame.status }));
+					break;
 				case 'error':
 					if (frame.code === 'resync_required') {
 						for (const id of Object.keys(threadsRef.current)) void catchUp(id);
@@ -485,6 +499,15 @@ export function Chat() {
 
 	function backToList() {
 		setMobileView('list');
+		setMembersOpen(false);
+	}
+
+	function toggleMembers(open: boolean) {
+		setMembersOpen(open);
+		// Le focus suit le panneau (le bouton n'est visible que sur petit écran).
+		requestAnimationFrame(() =>
+			(open ? membersCloseRef.current : membersToggleRef.current)?.focus(),
+		);
 	}
 
 	function handleCreated(conversation: Conversation) {
@@ -547,24 +570,21 @@ export function Chat() {
 		if (lastMineIndex >= 0 && lastReadIndex >= lastMineIndex) seenMessageId = messages[lastMineIndex].id;
 	}
 
-	const statusLabel =
-		socketStatus === 'open'
-			? 'Connecté'
-			: socketStatus === 'connecting'
-				? 'Connexion…'
-				: 'Hors ligne, reconnexion…';
+	// Noms connus (champ participants des conversations), pour les auteurs des messages.
+	const names = new Map<string, string>();
+	for (const c of conversations) {
+		for (const p of c.participants ?? []) names.set(p.user_id, participantName(p));
+	}
 
 	return (
 		<div class="chat">
-			<Header user={user} />
+			<Header user={user} connectionStatus={socketStatus} />
 
-			<div class={mobileView === 'list' ? 'chat-body is-list' : 'chat-body is-conversation'}>
+			<div
+				class={`chat-body ${mobileView === 'list' ? 'is-list' : 'is-conversation'}${membersOpen ? ' is-members-open' : ''}`}
+			>
 				<aside class="chat-sidebar">
 					<h2>Conversations</h2>
-					<p class={`chat-status is-${socketStatus}`} role="status">
-						<span aria-hidden="true" class="chat-status-dot" />
-						{statusLabel}
-					</p>
 
 					{isCreating ? (
 						<NewConversationForm
@@ -602,7 +622,7 @@ export function Chat() {
 									onClick={() => openConversation(c.id)}
 								>
 									<KindBadge kind={c.kind} />
-									<span class="chat-conversation-name">{conversationTitle(c)}</span>
+									<span class="chat-conversation-name">{conversationTitle(c, myId)}</span>
 									{(unread[c.id] ?? 0) > 0 && (
 										<span class="chat-unread" aria-label={`${unread[c.id]} non lu(s)`}>
 											{unread[c.id]}
@@ -628,8 +648,23 @@ export function Chat() {
 					</button>
 					<h2>
 						{active && <KindBadge kind={active.kind} />}
-						<span class="chat-title-text">{active ? conversationTitle(active) : 'ChatISEN'}</span>
+						<span class="chat-title-text">{active ? conversationTitle(active, myId) : 'ChatISEN'}</span>
 					</h2>
+					<button
+						type="button"
+						class="chat-members-toggle"
+						ref={membersToggleRef}
+						aria-label="Afficher les membres"
+						aria-expanded={membersOpen}
+						onClick={() => toggleMembers(!membersOpen)}
+					>
+						<svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22">
+							<circle cx="9" cy="8" r="3.5" fill="currentColor" />
+							<path d="M2 20a7 7 0 0 1 14 0z" fill="currentColor" />
+							<circle cx="17" cy="9" r="2.8" fill="currentColor" opacity="0.7" />
+							<path d="M15.5 14.2A6 6 0 0 1 22 20h-4.5a8.5 8.5 0 0 0-2-5.8z" fill="currentColor" opacity="0.7" />
+						</svg>
+					</button>
 
 					<ul class="chat-messages" ref={messagesRef} onScroll={handleScroll} aria-live="polite">
 						{!active && <li class="chat-empty">Choisissez ou créez une conversation.</li>}
@@ -661,7 +696,7 @@ export function Chat() {
 							const isMine = m.sender_id === myId;
 							return (
 								<li key={m.id} class={isMine ? 'chat-message is-mine' : 'chat-message'}>
-									{active?.kind === 'group' && <span class="chat-message-author">{senderLabel(m)}</span>}
+									{active?.kind === 'group' && <span class="chat-message-author">{senderLabel(m, names)}</span>}
 									<p>{m.content}</p>
 									<span class="chat-message-time">
 										<time dateTime={m.created_at}>{formatTime(m.created_at)}</time>
@@ -694,6 +729,15 @@ export function Chat() {
 						</button>
 					</form>
 				</section>
+
+				<MembersPanel
+					conversation={active}
+					me={user}
+					myStatus={socketStatus}
+					presence={presence}
+					onClose={() => toggleMembers(false)}
+					closeButtonRef={membersCloseRef}
+				/>
 			</div>
 		</div>
 	);

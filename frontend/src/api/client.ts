@@ -25,6 +25,15 @@ export interface AuthResponse {
 	user: User;
 }
 
+/** Membre d'une conversation, tel qu'attendu dans le champ `participants`. */
+export interface Participant {
+	user_id: string;
+	username: string;
+	display_name: string;
+	/** « admin » ou « member ». */
+	role: string;
+}
+
 export interface Conversation {
 	id: string;
 	/** « private » (conversation directe) ou « group ». */
@@ -35,6 +44,11 @@ export interface Conversation {
 	updated_at: string;
 	/** Rôle de l'utilisateur courant : « admin » ou « member ». */
 	role: string;
+	/**
+	 * Membres de la conversation (utilisateur courant compris). Pas encore
+	 * renvoyé par le backend : le frontend fonctionne sans, en mode dégradé.
+	 */
+	participants?: Participant[];
 }
 
 export interface Message {

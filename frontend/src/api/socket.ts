@@ -28,6 +28,9 @@ export type ServerFrame =
 		user_id: string;
 		delivered_at: string;
 	}
+	// Présence : pas encore émis par le backend, pris en charge dès qu'il le sera.
+	| { type: 'presence:snapshot'; online_user_ids: string[] }
+	| { type: 'presence:update'; user_id: string; status: 'online' | 'offline' }
 	| { type: 'error'; code: string };
 
 export type ClientFrame =

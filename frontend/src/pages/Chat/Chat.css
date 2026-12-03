@@ -33,7 +33,8 @@
 
 /* Titres en bandeau rouge, comme sur Login / Registration */
 .chat-sidebar h2,
-.chat-main h2 {
+.chat-main h2,
+.chat-members h2 {
 	margin: 0;
 	padding: 10px;
 	background-color: var(--color-red);
@@ -145,31 +146,6 @@
 	font-size: 12px;
 	font-weight: bold;
 	text-align: center;
-}
-
-/* État de la connexion temps réel */
-.chat-status {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	margin: 0;
-	padding: 8px 15px 0;
-	font-size: 13px;
-}
-
-.chat-status-dot {
-	width: 8px;
-	height: 8px;
-	border-radius: 50%;
-	background-color: var(--color-grey-border);
-}
-
-.chat-status.is-open .chat-status-dot {
-	background-color: #1f9d55; /* vert « connecté » */
-}
-
-.chat-status.is-closed .chat-status-dot {
-	background-color: var(--color-red);
 }
 
 /* Nouvelle conversation */
@@ -393,6 +369,167 @@
 	white-space: nowrap;
 }
 
+/* --- Panneau des membres (à droite, façon Discord) ---------------------- */
+
+.chat-members {
+	position: relative; /* repère du bouton fermer (petit écran) */
+	display: flex;
+	flex-direction: column;
+	width: 240px;
+	flex-shrink: 0;
+	background-color: var(--color-grey-light);
+	border-radius: 20px;
+	overflow: hidden;
+}
+
+.chat-members-body {
+	flex: 1;
+	padding: 10px;
+	overflow-y: auto;
+}
+
+.chat-members-group h3 {
+	margin: 10px 5px 6px;
+	font-size: 12px;
+	font-weight: bold;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	opacity: 0.75;
+}
+
+.chat-members-group ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.chat-member {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 4px;
+	padding: 6px 8px;
+	border-radius: 10px;
+	background-color: var(--color-white);
+}
+
+/* Comme sur Discord : les membres hors ligne sont estompés */
+.chat-member.is-offline {
+	opacity: 0.55;
+}
+
+.chat-member-avatar {
+	position: relative;
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	width: 34px;
+	height: 34px;
+	border-radius: 50%;
+	background-color: var(--color-blue-dark);
+	color: var(--color-white);
+	font-weight: bold;
+}
+
+.chat-member-dot {
+	position: absolute;
+	right: -2px;
+	bottom: -2px;
+	width: 12px;
+	height: 12px;
+	box-sizing: border-box;
+	border: 2px solid var(--color-white);
+	border-radius: 50%;
+	background-color: var(--color-grey-border);
+}
+
+.chat-member-dot.is-online {
+	background-color: var(--color-online);
+}
+
+.chat-member-dot.is-offline {
+	background-color: #8a8f98; /* gris « hors ligne » */
+}
+
+.chat-member-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.chat-member-me {
+	font-size: 13px;
+	opacity: 0.7;
+}
+
+.chat-member-role {
+	flex-shrink: 0;
+	padding: 1px 6px;
+	border-radius: 8px;
+	background-color: var(--color-red);
+	color: var(--color-white);
+	font-size: 11px;
+	font-weight: bold;
+}
+
+.chat-members-note {
+	margin: 10px 5px 0;
+	font-size: 13px;
+	font-style: italic;
+	opacity: 0.8;
+}
+
+/* Boutons « membres » (bandeau de la conversation) et « fermer » (panneau) :
+   seulement sur petit écran, le panneau étant toujours visible sur grand écran. */
+.chat-members-toggle,
+.chat-members-close {
+	display: none;
+	position: absolute;
+	top: 5px; /* centré dans le bandeau rouge */
+	right: 4px;
+	align-items: center;
+	justify-content: center;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--color-white);
+	cursor: pointer;
+}
+
+.chat-members-toggle:focus-visible,
+.chat-members-close:focus-visible {
+	outline: 3px solid var(--color-white);
+	outline-offset: -3px;
+}
+
+/* Tablette : deux colonnes ; le panneau des membres s'ouvre à la demande. */
+@media (max-width: 1024px) {
+	.chat-members {
+		display: none;
+	}
+
+	.chat-body.is-members-open .chat-members {
+		display: flex;
+	}
+
+	.chat-members-toggle,
+	.chat-members-close {
+		display: flex;
+	}
+
+	.chat-main h2,
+	.chat-members h2 {
+		padding-right: 56px;
+		padding-left: 56px;
+	}
+}
+
 /* Bouton retour vers la liste : seulement sur mobile */
 .chat-back {
 	display: none;
@@ -419,6 +556,18 @@
 	.chat-body.is-list .chat-main,
 	.chat-body.is-conversation .chat-sidebar {
 		display: none;
+	}
+
+	/* Le panneau des membres prend la place de la conversation */
+	.chat-body.is-list .chat-members,
+	.chat-body.is-members-open .chat-main {
+		display: none;
+	}
+
+	.chat-body.is-conversation.is-members-open .chat-members {
+		display: flex;
+		flex: 1;
+		width: auto;
 	}
 
 	.chat-conversation {

@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::{error::AppError, state::AppState};
 
 use super::{
-    events::{MessageReceiptEvent, ReceiptKind},
+    events::{MessageReceiptEvent, ParticipantReceiptMarkers, ReceiptKind, ReceiptMarker},
     handlers::{MessageResponse, db_error, message_from_row},
 };
 
@@ -23,7 +23,8 @@ pub(super) async fn persist_message(
     user_id: Uuid,
     conversation_id: Uuid,
     content: &str,
-) -> Result<(MessageResponse, Vec<Uuid>), AppError> {
+    client_message_id: Option<Uuid>,
+) -> Result<(MessageResponse, Vec<Uuid>, bool), AppError> {
     let mut client = state
         .pool
         .get()
@@ -45,21 +46,39 @@ pub(super) async fn persist_message(
         return Err(AppError::Forbidden);
     }
 
-    let row = transaction
-        .query_one(
-            "INSERT INTO messages (conversation_id, sender_id, content) VALUES ($1, $2, $3) \
-             RETURNING id, conversation_id, sender_id, content, created_at, updated_at",
-            &[&conversation_id, &user_id, &content],
+    let inserted = transaction
+        .query_opt(
+            "INSERT INTO messages (conversation_id, sender_id, content, client_message_id) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (conversation_id, sender_id, client_message_id) \
+             WHERE client_message_id IS NOT NULL DO NOTHING \
+             RETURNING id, conversation_id, sender_id, content, client_message_id, created_at, updated_at",
+            &[&conversation_id, &user_id, &content, &client_message_id],
         )
         .await
         .map_err(|error| db_error(error, "creating a message"))?;
-    transaction
-        .execute(
-            "UPDATE conversations SET updated_at = now() WHERE id = $1",
-            &[&conversation_id],
-        )
-        .await
-        .map_err(|error| db_error(error, "updating conversation activity"))?;
+    let was_created = inserted.is_some();
+    let row = match inserted {
+        Some(row) => {
+            transaction
+                .execute(
+                    "UPDATE conversations SET updated_at = now() WHERE id = $1",
+                    &[&conversation_id],
+                )
+                .await
+                .map_err(|error| db_error(error, "updating conversation activity"))?;
+            row
+        }
+        None => transaction
+            .query_one(
+                "SELECT id, conversation_id, sender_id, content, client_message_id, created_at, updated_at \
+                 FROM messages \
+                 WHERE conversation_id = $1 AND sender_id = $2 AND client_message_id = $3",
+                &[&conversation_id, &user_id, &client_message_id],
+            )
+            .await
+            .map_err(|error| db_error(error, "loading a previously created message"))?,
+    };
     let recipient_rows = transaction
         .query(
             "SELECT user_id FROM conversation_participants WHERE conversation_id = $1",
@@ -76,7 +95,67 @@ pub(super) async fn persist_message(
         .await
         .map_err(|error| db_error(error, "committing message creation"))?;
 
-    Ok((message_from_row(&row), recipient_ids))
+    Ok((message_from_row(&row), recipient_ids, was_created))
+}
+
+/// Load durable receipt positions for the user's active conversation rooms.
+pub(super) async fn list_receipt_markers(
+    state: &AppState,
+    user_id: Uuid,
+) -> Result<Vec<ParticipantReceiptMarkers>, AppError> {
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| db_error(error, "checking out a database connection"))?;
+    let rows = client
+        .query(
+            "SELECT cp.conversation_id, cp.user_id, \
+                    cp.last_delivered_message_id, delivered.created_at AS delivered_created_at, \
+                    cp.last_read_message_id, read_message.created_at AS read_created_at \
+             FROM conversation_participants cp \
+             JOIN conversation_participants membership \
+               ON membership.conversation_id = cp.conversation_id AND membership.user_id = $1 \
+             LEFT JOIN messages delivered \
+               ON delivered.conversation_id = cp.conversation_id \
+              AND delivered.id = cp.last_delivered_message_id \
+             LEFT JOIN messages read_message \
+               ON read_message.conversation_id = cp.conversation_id \
+              AND read_message.id = cp.last_read_message_id \
+             ORDER BY cp.conversation_id, cp.user_id",
+            &[&user_id],
+        )
+        .await
+        .map_err(|error| db_error(error, "loading conversation receipt markers"))?;
+
+    rows.iter()
+        .map(|row| {
+            let delivered_id: Option<Uuid> = row.get("last_delivered_message_id");
+            let delivered_at: Option<DateTime<Utc>> = row.get("delivered_created_at");
+            let read_id: Option<Uuid> = row.get("last_read_message_id");
+            let read_at: Option<DateTime<Utc>> = row.get("read_created_at");
+            Ok(ParticipantReceiptMarkers {
+                conversation_id: row.get("conversation_id"),
+                user_id: row.get("user_id"),
+                delivered: receipt_marker(delivered_id, delivered_at)?,
+                read: receipt_marker(read_id, read_at)?,
+            })
+        })
+        .collect()
+}
+
+fn receipt_marker(
+    message_id: Option<Uuid>,
+    message_created_at: Option<DateTime<Utc>>,
+) -> Result<Option<ReceiptMarker>, AppError> {
+    match (message_id, message_created_at) {
+        (Some(message_id), Some(message_created_at)) => Ok(Some(ReceiptMarker {
+            message_id,
+            message_created_at: message_created_at.to_rfc3339(),
+        })),
+        (None, None) => Ok(None),
+        _ => Err(AppError::Internal),
+    }
 }
 
 /// Advance one participant's delivery or read marker for a conversation.
@@ -229,6 +308,7 @@ pub(super) async fn update_receipt(
     Ok(Some(MessageReceiptEvent {
         conversation_id,
         message_id,
+        message_created_at: target_created_at.to_rfc3339(),
         user_id,
         kind,
         received_at: received_at.to_rfc3339(),

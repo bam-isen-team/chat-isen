@@ -33,8 +33,26 @@ After authentication, the server restores every conversation room the user is
 currently authorized to join and sends:
 
 ```json
-{ "type": "conversations:subscribed", "conversation_ids": ["<uuid>"] }
+{
+  "type": "conversations:subscribed",
+  "conversation_ids": ["<uuid>"],
+  "receipt_markers": [
+    {
+      "conversation_id": "<uuid>",
+      "user_id": "<uuid>",
+      "delivered": {
+        "message_id": "<uuid>",
+        "message_created_at": "<RFC-3339 timestamp>"
+      },
+      "read": null
+    }
+  ]
+}
 ```
+
+The receipt marker snapshot contains the durable delivery and read position of
+each participant in the restored conversations. Clients use it to reconcile
+message states after reconnecting.
 
 Immediately after that frame, the server sends the online users who share at
 least one conversation with this account. The list excludes users who are
@@ -144,9 +162,16 @@ Send a message with:
 {
   "type": "message:send",
   "conversation_id": "<uuid>",
+  "client_message_id": "<client-generated-uuid>",
   "content": "Hello"
 }
 ```
+
+`client_message_id` is optional for older clients. When provided, retries from
+the same sender in the same conversation return the existing message instead
+of creating another one. Every WebSocket send is acknowledged privately to its
+sender with a `message:sent` frame containing the persisted message. New
+messages are also broadcast using `message:new`; retries are not rebroadcast.
 
 The server broadcasts the persisted representation:
 
@@ -158,6 +183,7 @@ The server broadcasts the persisted representation:
     "conversation_id": "<uuid>",
     "sender_id": "<uuid>",
     "content": "Hello",
+    "client_message_id": "<client-generated-uuid>",
     "created_at": "<RFC-3339 timestamp>",
     "updated_at": "<RFC-3339 timestamp>"
   }
@@ -197,6 +223,7 @@ idempotent. The server broadcasts the updated marker to authorized participants:
   "type": "message:read",
   "conversation_id": "<uuid>",
   "message_id": "<uuid>",
+  "message_created_at": "<RFC-3339 timestamp>",
   "user_id": "<uuid>",
   "read_at": "<RFC-3339 timestamp>"
 }

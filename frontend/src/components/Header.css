@@ -132,7 +132,9 @@
 }
 
 .topbar-status-dot.is-connecting,
-.is-connecting > .topbar-status-dot {
+.topbar-status-dot.is-reconnecting,
+.is-connecting > .topbar-status-dot,
+.is-reconnecting > .topbar-status-dot {
 	background-color: var(--color-away);
 }
 

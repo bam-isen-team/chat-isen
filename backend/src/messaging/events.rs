@@ -3,7 +3,7 @@
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use super::handlers::MessageResponse;
+use super::handlers::{ConversationResponse, MessageResponse};
 
 /// Maximum number of committed message events buffered for slow subscribers.
 const MESSAGE_EVENT_CAPACITY: usize = 256;
@@ -45,6 +45,39 @@ pub(crate) struct MessageReceiptEvent {
     pub(crate) recipient_ids: Vec<Uuid>,
 }
 
+/// A conversation snapshot delivered to one participant after a metadata change.
+#[derive(Clone, Debug)]
+pub(crate) struct ConversationChangedEvent {
+    /// Conversation room affected by the change.
+    pub(crate) conversation_id: Uuid,
+    /// User who should receive this event.
+    pub(crate) user_id: Uuid,
+    /// Event discriminator (`conversation:created` or `conversation:updated`).
+    pub(crate) created: bool,
+    /// Recipient-specific response matching GET /conversations/{id}.
+    pub(crate) conversation: ConversationResponse,
+}
+
+/// A participant removal or conversation deletion notification.
+#[derive(Clone, Debug)]
+pub(crate) struct ConversationRemovedEvent {
+    /// Conversation room to leave.
+    pub(crate) conversation_id: Uuid,
+    /// User whose room access has ended.
+    pub(crate) user_id: Uuid,
+}
+
+/// Presence transition scoped to connected users who share a conversation.
+#[derive(Clone, Debug)]
+pub(crate) struct PresenceUpdatedEvent {
+    /// User whose connection count crossed zero.
+    pub(crate) user_id: Uuid,
+    /// Users authorized to receive this transition.
+    pub(crate) recipient_ids: Vec<Uuid>,
+    /// New state of the user.
+    pub(crate) online: bool,
+}
+
 /// Event published by a messaging operation after its database transaction commits.
 #[derive(Clone, Debug)]
 pub(crate) enum MessagingEvent {
@@ -52,6 +85,12 @@ pub(crate) enum MessagingEvent {
     MessageCreated(MessageCreatedEvent),
     /// A participant's delivery or read marker advanced.
     ReceiptUpdated(MessageReceiptEvent),
+    /// A conversation was created or its metadata/membership changed.
+    ConversationChanged(ConversationChangedEvent),
+    /// A conversation membership ended or the conversation was deleted.
+    ConversationRemoved(ConversationRemovedEvent),
+    /// A user's online state changed.
+    PresenceUpdated(PresenceUpdatedEvent),
 }
 
 /// Cloneable publisher and subscriber contract for messaging events.

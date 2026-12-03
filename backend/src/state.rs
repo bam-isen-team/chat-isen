@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use crate::messaging::MessagingEventBus;
-use crate::websocket::WsTicketStore;
+use crate::websocket::{PresenceStore, WsTicketStore};
 
 /// Cloneable application state containing the database pool and runtime configuration.
 #[derive(Clone)]
@@ -15,6 +15,8 @@ pub struct AppState {
     pub(crate) ws_tickets: std::sync::Arc<WsTicketStore>,
     /// Broadcast channel for messages committed by the messaging module.
     pub(crate) messaging_events: MessagingEventBus,
+    /// Process-local authenticated WebSocket connection counts by user.
+    pub(crate) presence: std::sync::Arc<PresenceStore>,
 }
 
 impl AppState {
@@ -25,6 +27,7 @@ impl AppState {
             config,
             ws_tickets: std::sync::Arc::new(WsTicketStore::default()),
             messaging_events: MessagingEventBus::default(),
+            presence: std::sync::Arc::new(PresenceStore::default()),
         }
     }
 }

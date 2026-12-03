@@ -28,7 +28,7 @@ use crate::{
     auth::identity::AuthIdentity,
     error::{AppError, ErrorResponse},
     messaging::{
-        events::{MessagingEvent, ReceiptKind},
+        events::{MessagingEvent, PresenceUpdatedEvent, ReceiptKind},
         handlers::MessageResponse,
         service,
     },
@@ -45,6 +45,48 @@ const WS_UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
 const WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 /// Maximum time to wait for a pong before dropping a stale connection.
 const WS_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// In-process count of authenticated sockets per user, supporting multiple tabs.
+#[derive(Default)]
+pub(crate) struct PresenceStore {
+    connections: Mutex<HashMap<Uuid, usize>>,
+}
+
+impl PresenceStore {
+    /// Add a socket and report whether this is the user's first connection.
+    fn connect(&self, user_id: Uuid) -> Result<bool, ()> {
+        let mut connections = self.connections.lock().map_err(|_| ())?;
+        let count = connections.entry(user_id).or_default();
+        let first = *count == 0;
+        *count += 1;
+        Ok(first)
+    }
+
+    /// Remove one socket and report whether the user became offline.
+    fn disconnect(&self, user_id: Uuid) -> Result<bool, ()> {
+        let mut connections = self.connections.lock().map_err(|_| ())?;
+        let Some(count) = connections.get_mut(&user_id) else {
+            return Ok(false);
+        };
+        *count -= 1;
+        if *count == 0 {
+            connections.remove(&user_id);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Return the online users from a database-authorized peer set.
+    fn online_peers(&self, peer_ids: &[Uuid]) -> Result<Vec<Uuid>, ()> {
+        let connections = self.connections.lock().map_err(|_| ())?;
+        Ok(peer_ids
+            .iter()
+            .copied()
+            .filter(|id| connections.contains_key(id))
+            .collect())
+    }
+}
 
 /// Identity associated with an issued WebSocket ticket.
 #[derive(Clone, Copy)]
@@ -186,6 +228,25 @@ enum WsClientFrame {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type")]
 enum WsServerFrame {
+    /// Online participants sharing at least one conversation with this user.
+    #[serde(rename = "presence:snapshot")]
+    PresenceSnapshot { online_user_ids: Vec<Uuid> },
+    /// A shared participant crossed the online/offline boundary.
+    #[serde(rename = "presence:update")]
+    PresenceUpdate { user_id: Uuid, status: &'static str },
+    /// A conversation was created for this user.
+    #[serde(rename = "conversation:created")]
+    ConversationCreated {
+        conversation: crate::messaging::handlers::ConversationResponse,
+    },
+    /// A conversation the user belongs to changed.
+    #[serde(rename = "conversation:updated")]
+    ConversationUpdated {
+        conversation: crate::messaging::handlers::ConversationResponse,
+    },
+    /// The user no longer belongs to a conversation.
+    #[serde(rename = "conversation:removed")]
+    ConversationRemoved { conversation_id: Uuid },
     /// Message committed to a conversation the client is subscribed to.
     #[serde(rename = "message:new")]
     MessageNew {
@@ -348,6 +409,20 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
         }
     };
     let mut subscribed_conversations: HashSet<_> = conversation_ids.iter().copied().collect();
+    let peer_ids = match service::list_shared_user_ids(&state, identity.user_id).await {
+        Ok(peer_ids) => peer_ids,
+        Err(_) => {
+            close_internal_error(&mut socket).await;
+            return;
+        }
+    };
+    let first_connection = match state.presence.connect(identity.user_id) {
+        Ok(first) => first,
+        Err(()) => {
+            close_internal_error(&mut socket).await;
+            return;
+        }
+    };
     if send_server_frame(
         &mut socket,
         &WsReadyFrame {
@@ -357,6 +432,7 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
     .await
     .is_err()
     {
+        let _ = state.presence.disconnect(identity.user_id);
         return;
     }
     if send_server_frame(
@@ -366,7 +442,29 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
     .await
     .is_err()
     {
+        let _ = state.presence.disconnect(identity.user_id);
         return;
+    }
+    let online_user_ids = match state.presence.online_peers(&peer_ids) {
+        Ok(ids) => ids,
+        Err(()) => {
+            let _ = state.presence.disconnect(identity.user_id);
+            close_internal_error(&mut socket).await;
+            return;
+        }
+    };
+    if send_server_frame(
+        &mut socket,
+        &WsServerFrame::PresenceSnapshot { online_user_ids },
+    )
+    .await
+    .is_err()
+    {
+        let _ = state.presence.disconnect(identity.user_id);
+        return;
+    }
+    if first_connection {
+        publish_presence(&state, identity.user_id, peer_ids.clone(), true);
     }
 
     let mut heartbeat = tokio::time::interval_at(
@@ -440,6 +538,41 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
                             break;
                         }
                     }
+                    Ok(MessagingEvent::PresenceUpdated(event))
+                        if event.recipient_ids.contains(&identity.user_id) =>
+                    {
+                        let status = if event.online { "online" } else { "offline" };
+                        if send_server_frame(
+                            &mut socket,
+                            &WsServerFrame::PresenceUpdate { user_id: event.user_id, status },
+                        ).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(MessagingEvent::ConversationChanged(event))
+                        if event.user_id == identity.user_id =>
+                    {
+                        subscribed_conversations.insert(event.conversation_id);
+                        let frame = if event.created {
+                            WsServerFrame::ConversationCreated { conversation: event.conversation }
+                        } else {
+                            WsServerFrame::ConversationUpdated { conversation: event.conversation }
+                        };
+                        if send_server_frame(&mut socket, &frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(MessagingEvent::ConversationRemoved(event))
+                        if event.user_id == identity.user_id =>
+                    {
+                        subscribed_conversations.remove(&event.conversation_id);
+                        if send_server_frame(
+                            &mut socket,
+                            &WsServerFrame::ConversationRemoved { conversation_id: event.conversation_id },
+                        ).await.is_err() {
+                            break;
+                        }
+                    }
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         if send_server_frame(
@@ -464,6 +597,22 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
             }
         }
     }
+    if matches!(state.presence.disconnect(identity.user_id), Ok(true))
+        && let Ok(peer_ids) = service::list_shared_user_ids(&state, identity.user_id).await
+    {
+        publish_presence(&state, identity.user_id, peer_ids, false);
+    }
+}
+
+/// Publish an online-state transition to users who share one or more rooms.
+fn publish_presence(state: &AppState, user_id: Uuid, recipient_ids: Vec<Uuid>, online: bool) {
+    let _ = state
+        .messaging_events
+        .publish(MessagingEvent::PresenceUpdated(PresenceUpdatedEvent {
+            user_id,
+            recipient_ids,
+            online,
+        }));
 }
 
 /// Apply one typed client command to the authenticated connection.

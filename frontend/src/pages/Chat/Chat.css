@@ -493,19 +493,145 @@
 	list-style: none;
 }
 
-.chat-member {
-	display: flex;
-	align-items: center;
-	gap: 10px;
+.chat-member-item {
 	margin-bottom: 4px;
-	padding: 6px 8px;
 	border-radius: 10px;
 	background-color: var(--color-white);
 }
 
+.chat-member {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 8px;
+}
+
 /* Comme sur Discord : les membres hors ligne sont estompés */
-.chat-member.is-offline {
+.chat-member-item.is-offline .chat-member {
 	opacity: 0.55;
+}
+
+/* Menu d'actions d'un membre (admin du groupe) */
+.chat-member-menu-button {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--color-blue-dark);
+	cursor: pointer;
+}
+
+.chat-member-menu-button:hover,
+.chat-member-menu-button[aria-expanded='true'] {
+	background-color: var(--color-grey-light);
+}
+
+.chat-member-menu {
+	display: flex;
+	gap: 6px;
+	padding: 0 8px 8px;
+}
+
+.chat-member-menu button {
+	flex: 1;
+	min-height: 36px;
+	padding: 6px 8px;
+	border: none;
+	border-radius: 8px;
+	background-color: var(--color-grey-light);
+	color: var(--color-blue-dark);
+	font-family: inherit;
+	font-size: 13px;
+	cursor: pointer;
+}
+
+.chat-member-menu button.is-danger {
+	background-color: var(--color-red);
+	color: var(--color-white);
+}
+
+/* Bas du panneau : actions du groupe et confirmations */
+.chat-members-footer {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px;
+	border-top: 1px solid var(--color-grey-border);
+}
+
+.chat-members-footer p {
+	margin: 0;
+	font-size: 14px;
+}
+
+.chat-members-footer label {
+	font-size: 14px;
+	font-weight: bold;
+}
+
+.chat-members-footer input {
+	padding: 8px;
+	border: 1px solid var(--color-grey-border);
+	border-radius: 8px;
+	font-family: inherit;
+	font-size: 14px;
+}
+
+.chat-members-action,
+.chat-members-confirm-actions button {
+	min-height: 38px;
+	padding: 8px 12px;
+	border: none;
+	border-radius: 8px;
+	background-color: var(--color-blue-dark);
+	color: var(--color-white);
+	font-family: inherit;
+	font-size: 14px;
+	cursor: pointer;
+}
+
+.chat-members-action.is-danger,
+.chat-members-confirm-actions button.is-danger {
+	background-color: var(--color-red);
+}
+
+.chat-members-confirm-actions {
+	display: flex;
+	gap: 8px;
+}
+
+.chat-members-confirm-actions button {
+	flex: 1;
+}
+
+.chat-members-confirm-actions button.is-secondary {
+	background-color: var(--color-white);
+	color: var(--color-blue-dark);
+}
+
+.chat-members-confirm-actions button:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.chat-members-error {
+	color: var(--color-error);
+}
+
+/* Information passagère en haut de la liste des conversations */
+.chat-notice {
+	margin: 10px 10px 0;
+	padding: 8px 10px;
+	border-radius: 10px;
+	background-color: var(--color-white);
+	border-left: 4px solid var(--color-red);
+	font-size: 14px;
 }
 
 .chat-member-avatar {

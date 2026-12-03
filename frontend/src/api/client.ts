@@ -227,6 +227,45 @@ export function sendMessageRest(conversationId: string, content: string) {
 	});
 }
 
+export function getConversation(conversationId: string) {
+	return apiFetch<Conversation>(`/conversations/${conversationId}`);
+}
+
+// --- Gestion des groupes (admin du groupe, sauf quitter) --------------------
+
+/** Renomme un groupe ; `null` efface le nom. Admin du groupe. */
+export function renameGroup(conversationId: string, name: string | null) {
+	return apiFetch<void>(`/conversations/${conversationId}`, {
+		method: 'PATCH',
+		body: JSON.stringify({ name }),
+	});
+}
+
+/** Supprime un groupe et ses messages pour tous. Admin du groupe. */
+export function deleteGroup(conversationId: string) {
+	return apiFetch<void>(`/conversations/${conversationId}`, { method: 'DELETE' });
+}
+
+/** Quitte un groupe (tout membre ; le dernier admin doit d'abord en nommer un autre). */
+export function leaveGroup(conversationId: string) {
+	return apiFetch<void>(`/conversations/${conversationId}/leave`, { method: 'POST' });
+}
+
+/** Retire un membre d'un groupe. Admin du groupe. */
+export function removeParticipant(conversationId: string, userId: string) {
+	return apiFetch<void>(`/conversations/${conversationId}/participants/${userId}`, {
+		method: 'DELETE',
+	});
+}
+
+/** Change le rôle d'un membre (`admin` ou `member`). Admin du groupe. */
+export function changeParticipantRole(conversationId: string, userId: string, role: 'admin' | 'member') {
+	return apiFetch<void>(`/conversations/${conversationId}/participants/${userId}`, {
+		method: 'PATCH',
+		body: JSON.stringify({ role }),
+	});
+}
+
 export function createDirectConversation(userId: string) {
 	return apiFetch<Conversation>('/conversations/direct', {
 		method: 'POST',

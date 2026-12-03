@@ -94,12 +94,6 @@ export function Header({ user, connectionStatus }: Props) {
 								{STATUS_LABELS[connectionStatus]}
 							</p>
 							{user?.email && <p class="topbar-menu-email">{user.email}</p>}
-							{user?.id && (
-								<p class="topbar-menu-id">
-									Votre identifiant (à partager pour être ajouté à une conversation) :
-									<code>{user.id}</code>
-								</p>
-							)}
 						</div>
 					)}
 				</div>

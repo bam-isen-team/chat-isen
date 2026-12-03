@@ -95,10 +95,12 @@ function conversationTitle(c: Conversation, myId: string | undefined): string {
 	return c.kind === 'group' ? 'Groupe sans nom' : 'Conversation privée';
 }
 
-function senderLabel(message: Message, names: Map<string, string>): string {
+function senderLabel(message: Message, conversation: Conversation | null): string {
 	if (!message.sender_id) return 'Compte supprimé';
-	// Sans liste de participants, le backend ne donne que l'identifiant.
-	return names.get(message.sender_id) ?? `Membre ${message.sender_id.slice(0, 8)}`;
+	const sender = conversation?.participants?.find((p) => p.user_id === message.sender_id);
+	if (sender) return participantName(sender);
+	// Absent de la liste : la personne a quitté ou a été retirée du groupe.
+	return 'Ancien membre';
 }
 
 function formatTime(iso: string): string {
@@ -570,12 +572,6 @@ export function Chat() {
 		if (lastMineIndex >= 0 && lastReadIndex >= lastMineIndex) seenMessageId = messages[lastMineIndex].id;
 	}
 
-	// Noms connus (champ participants des conversations), pour les auteurs des messages.
-	const names = new Map<string, string>();
-	for (const c of conversations) {
-		for (const p of c.participants ?? []) names.set(p.user_id, participantName(p));
-	}
-
 	return (
 		<div class="chat">
 			<Header user={user} connectionStatus={socketStatus} />
@@ -588,7 +584,6 @@ export function Chat() {
 
 					{isCreating ? (
 						<NewConversationForm
-							currentUserId={myId ?? null}
 							onCreated={handleCreated}
 							onCancel={() => setIsCreating(false)}
 							onUnauthorized={isUnauthorized}
@@ -696,7 +691,7 @@ export function Chat() {
 							const isMine = m.sender_id === myId;
 							return (
 								<li key={m.id} class={isMine ? 'chat-message is-mine' : 'chat-message'}>
-									{active?.kind === 'group' && <span class="chat-message-author">{senderLabel(m, names)}</span>}
+									{active?.kind === 'group' && <span class="chat-message-author">{senderLabel(m, active)}</span>}
 									<p>{m.content}</p>
 									<span class="chat-message-time">
 										<time dateTime={m.created_at}>{formatTime(m.created_at)}</time>

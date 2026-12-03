@@ -44,10 +44,7 @@ export interface Conversation {
 	updated_at: string;
 	/** Rôle de l'utilisateur courant : « admin » ou « member ». */
 	role: string;
-	/**
-	 * Membres de la conversation (utilisateur courant compris). Pas encore
-	 * renvoyé par le backend : le frontend fonctionne sans, en mode dégradé.
-	 */
+	/** Membres de la conversation (utilisateur courant compris), avec leur rôle. */
 	participants?: Participant[];
 }
 
@@ -189,6 +186,19 @@ export async function logout() {
 		// Backend injoignable : la session locale est quand même effacée.
 	}
 	clearAccessToken();
+}
+
+/** Résultat de GET /users/search (champs publics, sans email). */
+export interface UserSearchResult {
+	id: string;
+	username: string;
+	display_name: string;
+}
+
+/** Recherche d'utilisateurs par morceau de nom (1 à 50 caractères, 20 résultats max). */
+export function searchUsers(query: string, signal?: AbortSignal) {
+	const params = new URLSearchParams({ q: query, limit: '8' });
+	return apiFetch<UserSearchResult[]>(`/users/search?${params}`, { signal });
 }
 
 export function listConversations(signal?: AbortSignal) {

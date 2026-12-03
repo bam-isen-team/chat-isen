@@ -1,11 +1,10 @@
 project_id  = "your-gcp-project-id"
 # Backend domain (managed HTTPS certificate on the load balancer). Leave unset while the backend has no domain.
 # domain_name = "api.example.com"
-sql_password = "replace-me-with-a-strong-password"
 github_repository = "your-github-owner/chat-isen"
 
 # Firebase Hosting (frontend). Leave frontend_domain_name empty until the domain is known.
-frontend_domain_name = "bam.isen.fedyna.fr"
+frontend_domain_name = "frontend.example.com"
 # firebase_hosting_site_id = "your-gcp-project-id-web"
 
 # Optional: set exact published image names once CI/CD pushes them.

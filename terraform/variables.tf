@@ -85,12 +85,6 @@ variable "sql_tier" {
   default     = "db-perf-optimized-N-2"
 }
 
-variable "sql_password" {
-  description = "Password for the application SQL user. Supply via TF_VAR_sql_password or a protected tfvars file."
-  type        = string
-  sensitive   = true
-}
-
 variable "backend_machine_type" {
   type    = string
   default = "e2-standard-2"

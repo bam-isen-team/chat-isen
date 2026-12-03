@@ -39,6 +39,9 @@ use crate::state::AppState;
         crate::messaging::handlers::add_participant,
         crate::messaging::handlers::remove_participant,
         crate::messaging::handlers::rename_group,
+        crate::messaging::handlers::delete_group,
+        crate::messaging::handlers::leave_group,
+        crate::messaging::handlers::change_participant_role,
         crate::websocket::create_ws_ticket
     ),
     components(
@@ -57,6 +60,7 @@ use crate::state::AppState;
             crate::messaging::handlers::SendMessageRequest,
             crate::messaging::handlers::AddParticipantRequest,
             crate::messaging::handlers::RenameGroupRequest,
+            crate::messaging::handlers::ChangeParticipantRoleRequest,
             crate::messaging::handlers::MessagesPage,
             crate::messaging::handlers::MessagesSincePage,
             crate::websocket::WsTicketResponse
@@ -140,12 +144,18 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/conversations/{conversation_id}/participants/{user_id}",
-            axum::routing::delete(crate::messaging::handlers::remove_participant),
+            axum::routing::delete(crate::messaging::handlers::remove_participant)
+                .patch(crate::messaging::handlers::change_participant_role),
+        )
+        .route(
+            "/conversations/{conversation_id}/leave",
+            post(crate::messaging::handlers::leave_group),
         )
         .route(
             "/conversations/{conversation_id}",
             get(crate::messaging::handlers::get_conversation)
-                .patch(crate::messaging::handlers::rename_group),
+                .patch(crate::messaging::handlers::rename_group)
+                .delete(crate::messaging::handlers::delete_group),
         );
 
     Router::new()

@@ -36,6 +36,28 @@ currently authorized to join and sends:
 { "type": "conversations:subscribed", "conversation_ids": ["<uuid>"] }
 ```
 
+Immediately after that frame, the server sends the online users who share at
+least one conversation with this account. The list excludes users who are
+offline and does not include users from unrelated conversations:
+
+```json
+{ "type": "presence:snapshot", "online_user_ids": ["8e25f37a-782b-4fa2-9b57-37c3a45e8171"] }
+```
+
+When a user's first authenticated socket opens, or their last socket closes
+(including heartbeat timeout), connected users who share a conversation
+receive a presence update. Multiple tabs count as separate connections, so
+closing one tab does not mark the user offline while another remains open:
+
+```json
+{ "type": "presence:update", "user_id": "8e25f37a-782b-4fa2-9b57-37c3a45e8171", "status": "online" }
+```
+
+The connection counter and event bus are in memory. Presence and realtime
+events are therefore scoped to one backend process; deploy one instance or
+replace these stores with shared infrastructure before running multiple
+instances.
+
 Clients can join another room while connected with:
 
 ```json
@@ -46,6 +68,66 @@ The server checks current membership before confirming the subscription:
 
 ```json
 { "type": "conversation:subscribed", "conversation_id": "<uuid>" }
+```
+
+## Conversation changes
+
+After a direct or group conversation is created, all its participants receive
+`conversation:created`. When a participant is added, the new member receives
+`conversation:created` and existing members receive `conversation:updated`.
+Renaming, removing a participant, and changing a role send
+`conversation:updated` to the remaining members. Each `conversation` object
+matches `GET /conversations/{id}`, including the recipient's own `role` and
+the full participant list:
+
+```json
+{
+  "type": "conversation:created",
+  "conversation": {
+    "id": "2eeecb1c-b963-4ed5-ae08-99396c057f64",
+    "kind": "group",
+    "name": "Project team",
+    "created_by": "8e25f37a-782b-4fa2-9b57-37c3a45e8171",
+    "created_at": "2026-12-03T10:00:00+00:00",
+    "updated_at": "2026-12-03T10:00:00+00:00",
+    "role": "admin",
+    "participants": [
+      { "user_id": "8e25f37a-782b-4fa2-9b57-37c3a45e8171", "username": "alice", "display_name": "Alice", "role": "admin" },
+      { "user_id": "11c1d235-142a-4362-bb26-3ce02027657d", "username": "bob", "display_name": "Bob", "role": "member" }
+    ]
+  }
+}
+```
+
+After a rename, membership change, or role change, the event uses the same
+shape with `type: "conversation:updated"`; the participant list and
+recipient-specific `role` show the committed state:
+
+```json
+{
+  "type": "conversation:updated",
+  "conversation": {
+    "id": "2eeecb1c-b963-4ed5-ae08-99396c057f64",
+    "kind": "group",
+    "name": "Project team",
+    "created_by": "8e25f37a-782b-4fa2-9b57-37c3a45e8171",
+    "created_at": "2026-12-03T10:00:00+00:00",
+    "updated_at": "2026-12-03T10:15:00+00:00",
+    "role": "member",
+    "participants": [
+      { "user_id": "8e25f37a-782b-4fa2-9b57-37c3a45e8171", "username": "alice", "display_name": "Alice", "role": "admin" },
+      { "user_id": "11c1d235-142a-4362-bb26-3ce02027657d", "username": "bob", "display_name": "Bob", "role": "member" }
+    ]
+  }
+}
+```
+
+The affected user receives `conversation:removed` when removed or when they
+leave. All participants receive it when a group is deleted. The server also
+removes the conversation from each affected socket's room set:
+
+```json
+{ "type": "conversation:removed", "conversation_id": "2eeecb1c-b963-4ed5-ae08-99396c057f64" }
 ```
 
 ## Message events

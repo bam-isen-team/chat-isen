@@ -6,7 +6,10 @@
 //! role. Database writes that span multiple rows use transactions so a
 //! conversation cannot be left half-created or without an administrator.
 
-use super::service;
+use super::{
+    events::{ConversationChangedEvent, ConversationRemovedEvent, MessagingEvent},
+    service,
+};
 
 use axum::{
     Json,
@@ -74,8 +77,15 @@ pub struct RenameGroupRequest {
     name: Option<String>,
 }
 
+/// JSON body for changing a group participant's role.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ChangeParticipantRoleRequest {
+    /// Requested role, either `admin` or `member`.
+    role: String,
+}
+
 /// Conversation metadata visible to one of its participants.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct ConversationResponse {
     /// Stable conversation UUID.
     id: Uuid,
@@ -241,6 +251,7 @@ pub(crate) async fn create_direct_conversation(
         )
         .await
         .map_err(|err| db_error(err, "creating a direct conversation"))?;
+    let was_created = inserted.is_some();
     let conversation_id = match inserted {
         Some(row) => row.get("id"),
         None => transaction
@@ -267,6 +278,10 @@ pub(crate) async fn create_direct_conversation(
         .commit()
         .await
         .map_err(|err| db_error(err, "committing a direct conversation"))?;
+
+    if was_created {
+        publish_conversation_change(&state, conversation_id, vec![low, high], true).await;
+    }
 
     load_conversation(&state, conversation_id, identity.user_id)
         .await
@@ -352,7 +367,9 @@ pub(crate) async fn create_group_conversation(
         )
         .await
         .map_err(|err| db_error(err, "adding the group creator"))?;
+    let mut member_ids = vec![identity.user_id];
     for participant_id in participants {
+        member_ids.push(participant_id);
         transaction
             .execute(
                 "INSERT INTO conversation_participants (conversation_id, user_id) VALUES ($1, $2)",
@@ -365,6 +382,8 @@ pub(crate) async fn create_group_conversation(
         .commit()
         .await
         .map_err(|err| db_error(err, "committing a group conversation"))?;
+
+    publish_conversation_change(&state, conversation_id, member_ids, true).await;
 
     let conversation = load_conversation(&state, conversation_id, identity.user_id).await?;
     Ok((StatusCode::CREATED, Json(conversation)))
@@ -727,11 +746,31 @@ pub(crate) async fn add_participant(
         if !exists {
             return Err(AppError::Validation("participant does not exist".into()));
         }
+    } else {
+        transaction
+            .execute(
+                "UPDATE conversations SET updated_at = now() WHERE id = $1",
+                &[&conversation_id],
+            )
+            .await
+            .map_err(|err| {
+                db_error(
+                    err,
+                    "updating conversation activity after participant addition",
+                )
+            })?;
     }
     transaction
         .commit()
         .await
         .map_err(|err| db_error(err, "committing participant addition"))?;
+    if result > 0 {
+        publish_conversation_change(&state, conversation_id, vec![request.user_id], true).await;
+        if let Ok(mut members) = conversation_member_ids(&state, conversation_id).await {
+            members.retain(|member| *member != request.user_id);
+            publish_conversation_change(&state, conversation_id, members, false).await;
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -771,6 +810,16 @@ pub(crate) async fn remove_participant(
         .await
         .map_err(|err| db_error(err, "starting participant removal"))?;
     require_group_admin_in_transaction(&transaction, conversation_id, identity.user_id).await?;
+    let mut members = transaction
+        .query(
+            "SELECT user_id FROM conversation_participants WHERE conversation_id = $1",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "loading group participants before removal"))?
+        .iter()
+        .map(|row| row.get::<_, Uuid>("user_id"))
+        .collect::<Vec<_>>();
     let target = transaction
         .query_opt(
             "SELECT role::text AS role FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE",
@@ -807,9 +856,24 @@ pub(crate) async fn remove_participant(
         .await
         .map_err(|err| db_error(err, "removing a conversation participant"))?;
     transaction
+        .execute(
+            "UPDATE conversations SET updated_at = now() WHERE id = $1",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| {
+            db_error(
+                err,
+                "updating conversation activity after participant removal",
+            )
+        })?;
+    transaction
         .commit()
         .await
         .map_err(|err| db_error(err, "committing participant removal"))?;
+    members.retain(|member| *member != user_id);
+    publish_conversation_change(&state, conversation_id, members, false).await;
+    publish_conversation_removed(&state, conversation_id, vec![user_id]);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -861,7 +925,319 @@ pub(crate) async fn rename_group(
         .commit()
         .await
         .map_err(|err| db_error(err, "committing group rename"))?;
+    if let Ok(members) = conversation_member_ids(&state, conversation_id).await {
+        publish_conversation_change(&state, conversation_id, members, false).await;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete a group and its cascading messages and memberships; only an admin may do so.
+#[utoipa::path(
+    delete,
+    path = "/conversations/{conversation_id}",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(("conversation_id" = Uuid, Path, description = "Conversation ID")),
+    responses(
+        (status = 204, description = "Group deleted"),
+        (status = 400, description = "Private conversations cannot be deleted here", body = ErrorResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Group admin access required", body = ErrorResponse),
+        (status = 500, description = "Database error", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn delete_group(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path(conversation_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    validate_identity(&state, identity).await?;
+    let mut client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| db_error(err, "starting group deletion"))?;
+    let conversation = transaction
+        .query_opt(
+            "SELECT kind::text AS kind FROM conversations WHERE id = $1 FOR UPDATE",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "locking a conversation for deletion"))?
+        .ok_or(AppError::Forbidden)?;
+    if conversation.get::<_, String>("kind") == "private" {
+        return Err(AppError::Validation(
+            "private conversations cannot be deleted with this route".into(),
+        ));
+    }
+    let role = transaction.query_opt(
+        "SELECT role::text AS role FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2",
+        &[&conversation_id, &identity.user_id],
+    ).await.map_err(|err| db_error(err, "checking group deletion permission"))?.map(|row| row.get::<_, String>("role"));
+    if role.as_deref() != Some("admin") {
+        return Err(AppError::Forbidden);
+    }
+    let members = transaction
+        .query(
+            "SELECT user_id FROM conversation_participants WHERE conversation_id = $1",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "loading group members before deletion"))?
+        .iter()
+        .map(|row| row.get::<_, Uuid>("user_id"))
+        .collect::<Vec<_>>();
+    transaction
+        .execute(
+            "DELETE FROM conversations WHERE id = $1",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "deleting a group conversation"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|err| db_error(err, "committing group deletion"))?;
+    publish_conversation_removed(&state, conversation_id, members);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Leave a group; an admin must promote another member before leaving as the last admin.
+#[utoipa::path(
+    post,
+    path = "/conversations/{conversation_id}/leave",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(("conversation_id" = Uuid, Path, description = "Conversation ID")),
+    responses(
+        (status = 204, description = "Group left"),
+        (status = 400, description = "Private conversation or last administrator", body = ErrorResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Not a group member", body = ErrorResponse),
+        (status = 500, description = "Database error", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn leave_group(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path(conversation_id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    validate_identity(&state, identity).await?;
+    let mut client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| db_error(err, "starting group leave"))?;
+    let conversation = transaction
+        .query_opt(
+            "SELECT kind::text AS kind FROM conversations WHERE id = $1 FOR UPDATE",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "locking a conversation for leave"))?
+        .ok_or(AppError::Forbidden)?;
+    if conversation.get::<_, String>("kind") == "private" {
+        return Err(AppError::Validation(
+            "private conversations cannot be left with this route".into(),
+        ));
+    }
+    let own_role = transaction.query_opt(
+        "SELECT role::text AS role FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2",
+        &[&conversation_id, &identity.user_id],
+    ).await.map_err(|err| db_error(err, "checking group membership"))?.map(|row| row.get::<_, String>("role")).ok_or(AppError::Forbidden)?;
+    let member_count: i64 = transaction
+        .query_one(
+            "SELECT count(*) FROM conversation_participants WHERE conversation_id = $1",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "counting group members"))?
+        .get(0);
+    let admin_count: i64 = transaction.query_one(
+        "SELECT count(*) FROM conversation_participants WHERE conversation_id = $1 AND role = 'admin'", &[&conversation_id],
+    ).await.map_err(|err| db_error(err, "counting group administrators"))?.get(0);
+    if own_role == "admin" && admin_count == 1 && member_count > 1 {
+        return Err(AppError::Validation(
+            "promote another member to admin before leaving this group".into(),
+        ));
+    }
+    if member_count == 1 {
+        transaction
+            .execute(
+                "DELETE FROM conversations WHERE id = $1",
+                &[&conversation_id],
+            )
+            .await
+            .map_err(|err| db_error(err, "deleting an empty group"))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|err| db_error(err, "committing empty group deletion"))?;
+        publish_conversation_removed(&state, conversation_id, vec![identity.user_id]);
+    } else {
+        let remaining = transaction.query(
+            "SELECT user_id FROM conversation_participants WHERE conversation_id = $1 AND user_id <> $2",
+            &[&conversation_id, &identity.user_id],
+        ).await.map_err(|err| db_error(err, "loading remaining group members"))?.iter()
+            .map(|row| row.get::<_, Uuid>("user_id")).collect::<Vec<_>>();
+        transaction
+            .execute(
+                "DELETE FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2",
+                &[&conversation_id, &identity.user_id],
+            )
+            .await
+            .map_err(|err| db_error(err, "leaving a group"))?;
+        transaction
+            .execute(
+                "UPDATE conversations SET updated_at = now() WHERE id = $1",
+                &[&conversation_id],
+            )
+            .await
+            .map_err(|err| db_error(err, "updating conversation activity after group leave"))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|err| db_error(err, "committing group leave"))?;
+        publish_conversation_change(&state, conversation_id, remaining, false).await;
+        publish_conversation_removed(&state, conversation_id, vec![identity.user_id]);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Change a participant's role; only group admins may change roles.
+#[utoipa::path(
+    patch,
+    path = "/conversations/{conversation_id}/participants/{user_id}",
+    tag = "Messaging",
+    security(("BearerAuth" = [])),
+    params(("conversation_id" = Uuid, Path, description = "Conversation ID"), ("user_id" = Uuid, Path, description = "Participant user ID")),
+    request_body = ChangeParticipantRoleRequest,
+    responses(
+        (status = 204, description = "Role changed"),
+        (status = 400, description = "Invalid role or last admin", body = ErrorResponse),
+        (status = 401, description = "Authentication required", body = ErrorResponse),
+        (status = 403, description = "Admin access or target membership required", body = ErrorResponse),
+        (status = 500, description = "Database error", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn change_participant_role(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Path((conversation_id, user_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<ChangeParticipantRoleRequest>,
+) -> Result<StatusCode, AppError> {
+    validate_identity(&state, identity).await?;
+    if request.role != "admin" && request.role != "member" {
+        return Err(AppError::Validation(
+            "role must be 'admin' or 'member'".into(),
+        ));
+    }
+    let mut client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|err| db_error(err, "starting role change"))?;
+    require_group_admin_in_transaction(&transaction, conversation_id, identity.user_id).await?;
+    let target = transaction.query_opt(
+        "SELECT role::text AS role FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2 FOR UPDATE",
+        &[&conversation_id, &user_id],
+    ).await.map_err(|err| db_error(err, "checking target group membership"))?.ok_or(AppError::Forbidden)?;
+    let old_role: String = target.get("role");
+    if old_role == "admin" && request.role == "member" {
+        let admins: i64 = transaction.query_one(
+            "SELECT count(*) FROM conversation_participants WHERE conversation_id = $1 AND role = 'admin'", &[&conversation_id],
+        ).await.map_err(|err| db_error(err, "counting group administrators"))?.get(0);
+        if admins <= 1 {
+            return Err(AppError::Validation(
+                "a group must retain at least one administrator".into(),
+            ));
+        }
+    }
+    transaction.execute(
+        "UPDATE conversation_participants SET role = $3::member_role WHERE conversation_id = $1 AND user_id = $2",
+        &[&conversation_id, &user_id, &request.role],
+    ).await.map_err(|err| db_error(err, "updating a participant role"))?;
+    transaction
+        .execute(
+            "UPDATE conversations SET updated_at = now() WHERE id = $1",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|err| db_error(err, "updating conversation activity after role change"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|err| db_error(err, "committing role change"))?;
+    if let Ok(members) = conversation_member_ids(&state, conversation_id).await {
+        publish_conversation_change(&state, conversation_id, members, false).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Publish a recipient-specific conversation snapshot after a committed change.
+async fn publish_conversation_change(
+    state: &AppState,
+    conversation_id: Uuid,
+    user_ids: Vec<Uuid>,
+    created: bool,
+) {
+    for user_id in user_ids {
+        if let Ok(conversation) = load_conversation(state, conversation_id, user_id).await {
+            let _ = state
+                .messaging_events
+                .publish(MessagingEvent::ConversationChanged(
+                    ConversationChangedEvent {
+                        conversation_id,
+                        user_id,
+                        created,
+                        conversation,
+                    },
+                ));
+        }
+    }
+}
+
+/// Publish room removal to the affected current or former participants.
+fn publish_conversation_removed(state: &AppState, conversation_id: Uuid, user_ids: Vec<Uuid>) {
+    for user_id in user_ids {
+        let _ = state
+            .messaging_events
+            .publish(MessagingEvent::ConversationRemoved(
+                ConversationRemovedEvent {
+                    conversation_id,
+                    user_id,
+                },
+            ));
+    }
+}
+
+/// Load current conversation members for event fanout.
+async fn conversation_member_ids(
+    state: &AppState,
+    conversation_id: Uuid,
+) -> Result<Vec<Uuid>, AppError> {
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|err| db_error(err, "checking out a database connection"))?;
+    let rows = client.query(
+        "SELECT user_id FROM conversation_participants WHERE conversation_id = $1 ORDER BY user_id",
+        &[&conversation_id],
+    ).await.map_err(|err| db_error(err, "loading conversation members for event delivery"))?;
+    Ok(rows.iter().map(|row| row.get("user_id")).collect())
 }
 
 /// Reject deleted users and access tokens invalidated by a token-version change.

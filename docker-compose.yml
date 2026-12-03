@@ -1,9 +1,10 @@
 # chat-isen local orchestration.
 #
-# Each application service lives in its own folder with its own Dockerfile:
+# Application build contexts and supporting services:
 #
 #   - db/       : PostgreSQL — schema created by init.sql on first boot
 #   - backend/  : Rust/Axum API
+#   - Redis image: ephemeral cross-instance event fan-out
 #   - frontend/ : Preact SPA   (to come)
 #
 # Database credentials come from the .env file at the repository root
@@ -22,6 +23,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-Y2hhdC1pc2VuLWxvY2FsLWRldmVsb3BtZW50LXNlY3JldA==}
       BACKEND_BIND_ADDR: ${BACKEND_BIND_ADDR:-0.0.0.0:3000}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/}
       RUST_LOG: ${RUST_LOG:-info}
     ports:
       - "${BACKEND_PORT:-3000}:3000"
@@ -32,6 +34,20 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_started
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Redis carries transient Pub/Sub events; durable chat data stays in PostgreSQL.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
 
   db:
     build: ./db

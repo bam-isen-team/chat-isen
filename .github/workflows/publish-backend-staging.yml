@@ -87,13 +87,14 @@ jobs:
           test -n "$BACKEND_PORT"
           image="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${ARTIFACT_REGISTRY_REPOSITORY}/backend:${GITHUB_SHA}"
           remote_script="/tmp/chat-isen-backend-deploy-${GITHUB_SHA}.sh"
-          printf -v deploy_command 'sudo bash %q %q %q %q %q %q %q' \
+          printf -v deploy_command 'sudo bash %q %q %q %q %q %q %q %q' \
             "$remote_script" \
             "$image" \
             "$GCP_PROJECT_ID" \
             "${GCP_APP_NAME}-database-url" \
             "${GCP_APP_NAME}-jwt-secret" \
             "${GCP_APP_NAME}-cors-allowed-origins" \
+            "${GCP_APP_NAME}-redis-url" \
             "$BACKEND_PORT"
           printf -v cleanup_command 'sudo rm -f %q' "$remote_script"
           remote_command="${deploy_command}; deployment_status=\$?; ${cleanup_command}; exit \$deployment_status"

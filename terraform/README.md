@@ -2,6 +2,9 @@
 
 This Terraform configuration follows the diagram: a VPC and subnet in `europe-west9`, a global HTTPS load balancer with a managed certificate and Cloud Armor, a Rust backend VM behind a zonal NEG, a private Memorystore for Redis instance for realtime events, a STUN/TURN VM, private PostgreSQL on Cloud SQL, a private storage bucket, Artifact Registry, Secret Manager, IAM, and observability resources.
 
+See [docs/deployment.md](../docs/deployment.md) for the local Compose setup,
+TURN secret provisioning, and end-to-end ICE verification steps.
+
 ## Before deployment
 
 - Choose a GCP project with billing enabled and enable the required APIs.

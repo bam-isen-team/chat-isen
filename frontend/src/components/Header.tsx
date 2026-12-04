@@ -1,7 +1,8 @@
+import type { TargetedSubmitEvent } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import Logo from '../assets/chat-isen-logo.png';
-import { logout, type User } from '../api/client';
+import { ApiError, logout, type User, updateProfile } from '../api/client';
 import { SettingsControls } from '../settings';
 import type { SocketStatus } from '../api/socket';
 import './Header.css';
@@ -11,6 +12,8 @@ interface Props {
 	user: User | null;
 	/** État de la connexion temps réel, affiché en pastille sur l'avatar. */
 	connectionStatus: SocketStatus;
+	onUserUpdated: (user: User) => void;
+	onUnauthorized: (error: unknown) => boolean;
 }
 
 const STATUS_LABELS: Record<SocketStatus, string> = {
@@ -24,11 +27,19 @@ const STATUS_LABELS: Record<SocketStatus, string> = {
  * Barre flottante en haut de la page de chat : logo à gauche,
  * bouton profil et bouton de déconnexion à droite.
  */
-export function Header({ user, connectionStatus }: Props) {
+export function Header({ user, connectionStatus, onUserUpdated, onUnauthorized }: Props) {
 	const { route } = useLocation();
 	const [isMenuOpen, setIsMenuOpen] = useState(false);
 	const [isLoggingOut, setIsLoggingOut] = useState(false);
+	const [displayName, setDisplayName] = useState(user?.display_name ?? '');
+	const [isSavingProfile, setIsSavingProfile] = useState(false);
+	const [profileError, setProfileError] = useState('');
+	const [profileNotice, setProfileNotice] = useState('');
 	const profileRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		setDisplayName(user?.display_name ?? '');
+	}, [user?.display_name]);
 
 	// Ferme le menu profil sur Échap ou sur un clic en dehors.
 	useEffect(() => {
@@ -54,6 +65,28 @@ export function Header({ user, connectionStatus }: Props) {
 		// Révoque le refresh token côté backend et efface l'access token local.
 		await logout();
 		route('/');
+	}
+
+	async function handleProfileSubmit(event: TargetedSubmitEvent<HTMLFormElement>) {
+		event.preventDefault();
+		setProfileError('');
+		setProfileNotice('');
+		setIsSavingProfile(true);
+		try {
+			const updatedUser = await updateProfile(displayName.trim());
+			onUserUpdated(updatedUser);
+			setProfileNotice('Nom affiché mis à jour.');
+		} catch (error) {
+			if (!onUnauthorized(error)) {
+				setProfileError(
+					error instanceof ApiError
+						? `Mise à jour impossible : ${error.message}`
+						: 'Mise à jour impossible : serveur injoignable.',
+				);
+			}
+		} finally {
+			setIsSavingProfile(false);
+		}
 	}
 
 	const name = user?.display_name || user?.username || '';
@@ -93,11 +126,39 @@ export function Header({ user, connectionStatus }: Props) {
 					{isMenuOpen && (
 						<div class="topbar-menu" id="topbar-profile-menu">
 							<p class="topbar-menu-name">{name || 'Utilisateur'}</p>
+							{user?.username && <p class="topbar-menu-detail">@{user.username}</p>}
 							<p class={`topbar-menu-status is-${connectionStatus}`}>
 								<span class="topbar-status-dot" aria-hidden="true" />
 								{STATUS_LABELS[connectionStatus]}
 							</p>
 							{user?.email && <p class="topbar-menu-email">{user.email}</p>}
+							<form class="topbar-profile-form" onSubmit={handleProfileSubmit}>
+								<label for="topbar-display-name">Nom affiché</label>
+								<input
+									id="topbar-display-name"
+									type="text"
+									value={displayName}
+									maxLength={64}
+									required
+									onInput={(event) => {
+										setDisplayName(event.currentTarget.value);
+										setProfileError('');
+										setProfileNotice('');
+									}}
+								/>
+								<button
+									type="submit"
+									disabled={
+										isSavingProfile ||
+										!displayName.trim() ||
+										displayName.trim() === user?.display_name
+									}
+								>
+									{isSavingProfile ? 'Enregistrement…' : 'Enregistrer'}
+								</button>
+								{profileError && <p class="topbar-profile-error" role="alert">{profileError}</p>}
+								{profileNotice && <p class="topbar-profile-notice" role="status">{profileNotice}</p>}
+							</form>
 						</div>
 					)}
 				</div>

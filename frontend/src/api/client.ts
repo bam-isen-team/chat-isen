@@ -53,6 +53,7 @@ export interface Message {
 	conversation_id: string;
 	sender_id: string | null;
 	content: string;
+	client_message_id?: string | null;
 	created_at: string;
 	updated_at: string;
 }
@@ -220,10 +221,10 @@ export function listMessagesSince(conversationId: string, afterId: string, limit
 }
 
 /** Envoi par REST : utilisé quand le WebSocket n'est pas connecté. */
-export function sendMessageRest(conversationId: string, content: string) {
+export function sendMessageRest(conversationId: string, content: string, clientMessageId?: string) {
 	return apiFetch<Message>(`/conversations/${conversationId}/messages`, {
 		method: 'POST',
-		body: JSON.stringify({ content }),
+		body: JSON.stringify({ content, client_message_id: clientMessageId }),
 	});
 }
 

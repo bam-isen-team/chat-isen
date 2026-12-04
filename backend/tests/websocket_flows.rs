@@ -217,7 +217,7 @@ async fn connect_authenticated(
     address: SocketAddr,
     app: &Router,
     token: &str,
-) -> (TestWebSocket, Vec<String>, Value) {
+) -> (TestWebSocket, Vec<String>, Value, Value) {
     let ticket = request_ticket(app, token).await;
     let (mut socket, _) = connect_async(format!("ws://{address}/ws"))
         .await
@@ -231,6 +231,7 @@ async fn connect_authenticated(
     assert_eq!(receive_json(&mut socket).await["type"], "connection:ready");
     let subscriptions = receive_json(&mut socket).await;
     assert_eq!(subscriptions["type"], "conversations:subscribed");
+    assert!(subscriptions["receipt_markers"].is_array());
     let conversation_ids = subscriptions["conversation_ids"]
         .as_array()
         .expect("conversation subscription list")
@@ -239,7 +240,7 @@ async fn connect_authenticated(
         .collect();
     let snapshot = receive_json(&mut socket).await;
     assert_eq!(snapshot["type"], "presence:snapshot");
-    (socket, conversation_ids, snapshot)
+    (socket, conversation_ids, snapshot, subscriptions)
 }
 
 /// Receive one JSON text frame from a WebSocket before the test timeout.
@@ -319,7 +320,7 @@ async fn websocket_rejects_an_invalid_ticket() {
 
 #[rstest]
 #[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL and migrations 001 through 003"]
+#[ignore = "requires TEST_DATABASE_URL and migrations 001 through 004"]
 /// Verify authorized broadcasts, durable receipts, room restoration, and catch-up.
 async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
     let (app, pool) = database_test_app();
@@ -344,9 +345,9 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
         .to_owned();
 
     let (address, server_task) = start_server(app.clone()).await;
-    let (mut alice, alice_rooms, _) = connect_authenticated(address, &app, &alice_token).await;
-    let (mut bob, bob_rooms, _) = connect_authenticated(address, &app, &bob_token).await;
-    let (mut mallory, mallory_rooms, _) =
+    let (mut alice, alice_rooms, _, _) = connect_authenticated(address, &app, &alice_token).await;
+    let (mut bob, bob_rooms, _, _) = connect_authenticated(address, &app, &bob_token).await;
+    let (mut mallory, mallory_rooms, _, _) =
         connect_authenticated(address, &app, &mallory_token).await;
     assert!(alice_rooms.contains(&conversation_id));
     assert!(bob_rooms.contains(&conversation_id));
@@ -356,27 +357,109 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
     assert_eq!(bob_online["user_id"], bob_id.to_string());
     assert_eq!(bob_online["status"], "online");
 
+    let client_message_id = Uuid::new_v4();
     alice
         .send(Message::Text(
             json!({
                 "type": "message:send",
                 "conversation_id": conversation_id,
-                "content": "first online message"
+                "content": "first online message",
+                "client_message_id": client_message_id
             })
             .to_string()
             .into(),
         ))
         .await
         .expect("send message through WebSocket");
-    let alice_message = receive_json(&mut alice).await;
+    let alice_frame_one = receive_json(&mut alice).await;
+    let alice_frame_two = receive_json(&mut alice).await;
+    assert!(
+        [
+            alice_frame_one["type"].as_str(),
+            alice_frame_two["type"].as_str()
+        ]
+        .contains(&Some("message:new"))
+    );
+    assert!(
+        [
+            alice_frame_one["type"].as_str(),
+            alice_frame_two["type"].as_str()
+        ]
+        .contains(&Some("message:sent"))
+    );
+    let alice_message = if alice_frame_one["type"] == "message:new" {
+        alice_frame_one
+    } else {
+        alice_frame_two
+    };
     let bob_message = receive_json(&mut bob).await;
     assert_eq!(alice_message["type"], "message:new");
     assert_eq!(bob_message["type"], "message:new");
     assert_eq!(alice_message["message"]["id"], bob_message["message"]["id"]);
+    assert_eq!(
+        alice_message["message"]["client_message_id"],
+        client_message_id.to_string()
+    );
     let first_message_id = alice_message["message"]["id"]
         .as_str()
         .expect("created message UUID")
         .to_owned();
+
+    alice
+        .send(Message::Text(
+            json!({
+                "type": "message:send",
+                "conversation_id": conversation_id,
+                "content": "first online message",
+                "client_message_id": client_message_id
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("retry message through WebSocket");
+    let duplicate_ack = receive_json(&mut alice).await;
+    assert_eq!(duplicate_ack["type"], "message:sent");
+    assert_eq!(duplicate_ack["message"]["id"], first_message_id);
+
+    let duplicate_rest_response = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            &format!("/conversations/{conversation_id}/messages"),
+            &alice_token,
+            json!({
+                "content": "first online message",
+                "client_message_id": client_message_id
+            }),
+        ))
+        .await
+        .expect("retry message through REST");
+    assert_eq!(duplicate_rest_response.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(duplicate_rest_response).await["id"],
+        first_message_id
+    );
+    assert!(
+        timeout(Duration::from_millis(250), bob.next())
+            .await
+            .is_err()
+    );
+    let idempotency_client = pool.get().await.expect("database connection");
+    let idempotent_count: i64 = idempotency_client
+        .query_one(
+            "SELECT count(*) FROM messages \
+             WHERE conversation_id = $1 AND sender_id = $2 AND client_message_id = $3",
+            &[
+                &Uuid::parse_str(&conversation_id).expect("conversation UUID"),
+                &alice_id,
+                &client_message_id,
+            ],
+        )
+        .await
+        .expect("count idempotent message")
+        .get(0);
+    assert_eq!(idempotent_count, 1);
     assert!(
         timeout(Duration::from_millis(250), mallory.next())
             .await
@@ -446,6 +529,10 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
     let delivery_event = receive_json(&mut alice).await;
     assert_eq!(delivery_event["type"], "message:delivered");
     assert_eq!(delivery_event["user_id"], bob_id.to_string());
+    assert_eq!(
+        delivery_event["message_created_at"],
+        alice_message["message"]["created_at"]
+    );
     let _bob_delivery_event = receive_json(&mut bob).await;
 
     bob.send(Message::Text(
@@ -524,8 +611,16 @@ async fn messaging_socket_scopes_events_persists_receipts_and_catches_up() {
         assert_eq!(receive_json(&mut alice).await["type"], "message:new");
     }
 
-    let (mut bob, bob_rooms, _) = connect_authenticated(address, &app, &bob_token).await;
+    let (mut bob, bob_rooms, _, bob_subscriptions) =
+        connect_authenticated(address, &app, &bob_token).await;
     assert!(bob_rooms.contains(&conversation_id));
+    let bob_markers = bob_subscriptions["receipt_markers"]
+        .as_array()
+        .expect("receipt marker snapshot")
+        .iter()
+        .find(|marker| marker["user_id"] == bob_id.to_string())
+        .expect("Bob's receipt markers");
+    assert_eq!(bob_markers["read"]["message_id"], first_message_id);
     let first_page = app
         .clone()
         .oneshot(
@@ -611,9 +706,10 @@ async fn redis_relays_messages_and_receipts_between_websocket_instances_once() {
     wait_for_redis(&app_b).await;
     let (address_a, server_a) = start_server(app_a.clone()).await;
     let (address_b, server_b) = start_server(app_b.clone()).await;
-    let (mut alice, alice_rooms, _) = connect_authenticated(address_a, &app_a, &alice_token).await;
-    let (mut bob, bob_rooms, _) = connect_authenticated(address_b, &app_b, &bob_token).await;
-    let (mut mallory, mallory_rooms, _) =
+    let (mut alice, alice_rooms, _, _) =
+        connect_authenticated(address_a, &app_a, &alice_token).await;
+    let (mut bob, bob_rooms, _, _) = connect_authenticated(address_b, &app_b, &bob_token).await;
+    let (mut mallory, mallory_rooms, _, _) =
         connect_authenticated(address_b, &app_b, &mallory_token).await;
     assert!(alice_rooms.contains(&conversation_id));
     assert!(bob_rooms.contains(&conversation_id));
@@ -737,9 +833,10 @@ async fn conversation_events_reach_only_current_and_affected_members() {
         .to_owned();
 
     let (address, server_task) = start_server(app.clone()).await;
-    let (mut alice, _, alice_snapshot) = connect_authenticated(address, &app, &alice_token).await;
+    let (mut alice, _, alice_snapshot, _) =
+        connect_authenticated(address, &app, &alice_token).await;
     assert_eq!(alice_snapshot["online_user_ids"], json!([]));
-    let (mut bob, _, bob_snapshot) = connect_authenticated(address, &app, &bob_token).await;
+    let (mut bob, _, bob_snapshot, _) = connect_authenticated(address, &app, &bob_token).await;
     assert_eq!(
         bob_snapshot["online_user_ids"],
         json!([alice_id.to_string()])
@@ -748,10 +845,10 @@ async fn conversation_events_reach_only_current_and_affected_members() {
     assert_eq!(bob_online["type"], "presence:update");
     assert_eq!(bob_online["user_id"], bob_id.to_string());
     assert_eq!(bob_online["status"], "online");
-    let (mut mallory, _, mallory_snapshot) =
+    let (mut mallory, _, mallory_snapshot, _) =
         connect_authenticated(address, &app, &mallory_token).await;
     assert_eq!(mallory_snapshot["online_user_ids"], json!([]));
-    let (mut dave, _, dave_snapshot) = connect_authenticated(address, &app, &dave_token).await;
+    let (mut dave, _, dave_snapshot, _) = connect_authenticated(address, &app, &dave_token).await;
     assert_eq!(dave_snapshot["online_user_ids"], json!([]));
 
     let added = app
@@ -870,9 +967,11 @@ async fn presence_waits_for_the_last_socket_to_close() {
     assert_eq!(direct.status(), StatusCode::OK);
 
     let (address, server_task) = start_server(app.clone()).await;
-    let (mut alice, _, alice_snapshot) = connect_authenticated(address, &app, &alice_token).await;
+    let (mut alice, _, alice_snapshot, _) =
+        connect_authenticated(address, &app, &alice_token).await;
     assert_eq!(alice_snapshot["online_user_ids"], json!([]));
-    let (mut bob_first, _, first_snapshot) = connect_authenticated(address, &app, &bob_token).await;
+    let (mut bob_first, _, first_snapshot, _) =
+        connect_authenticated(address, &app, &bob_token).await;
     assert_eq!(
         first_snapshot["online_user_ids"],
         json!([alice_id.to_string()])
@@ -881,7 +980,7 @@ async fn presence_waits_for_the_last_socket_to_close() {
     assert_eq!(online["type"], "presence:update");
     assert_eq!(online["user_id"], bob_id.to_string());
     assert_eq!(online["status"], "online");
-    let (mut bob_second, _, second_snapshot) =
+    let (mut bob_second, _, second_snapshot, _) =
         connect_authenticated(address, &app, &bob_token).await;
     assert_eq!(
         second_snapshot["online_user_ids"],

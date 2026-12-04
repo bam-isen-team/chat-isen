@@ -64,6 +64,8 @@ pub struct CreateGroupRequest {
 pub struct SendMessageRequest {
     /// Plain-text content; it is trimmed and must contain 1–4000 characters.
     content: String,
+    /// Stable client-generated ID used to make retries idempotent.
+    client_message_id: Option<Uuid>,
 }
 
 /// JSON body for adding one participant to a group.
@@ -132,6 +134,8 @@ pub struct MessageResponse {
     sender_id: Option<Uuid>,
     /// Plain-text message body.
     content: String,
+    /// Optional client-generated ID used to deduplicate retried sends.
+    client_message_id: Option<Uuid>,
     /// Message creation time in RFC 3339 format.
     created_at: String,
     /// Last message update time in RFC 3339 format.
@@ -538,7 +542,7 @@ pub(crate) async fn list_messages(
         .map_err(|err| db_error(err, "checking out a database connection"))?;
     let mut rows = client
         .query(
-            "SELECT id, conversation_id, sender_id, content, created_at, updated_at \
+            "SELECT id, conversation_id, sender_id, content, client_message_id, created_at, updated_at \
              FROM messages \
              WHERE conversation_id = $1 \
                AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3)) \
@@ -635,7 +639,7 @@ pub(crate) async fn list_messages_since(
     let after_created_at: DateTime<Utc> = cursor.get("created_at");
     let mut rows = client
         .query(
-            "SELECT id, conversation_id, sender_id, content, created_at, updated_at \
+            "SELECT id, conversation_id, sender_id, content, client_message_id, created_at, updated_at \
              FROM messages \
              WHERE conversation_id = $1 AND (created_at, id) > ($2, $3) \
              ORDER BY created_at ASC, id ASC LIMIT $4",
@@ -682,6 +686,7 @@ pub(crate) async fn list_messages_since(
     request_body = SendMessageRequest,
     responses(
         (status = 201, description = "Message created", body = MessageResponse),
+        (status = 200, description = "Existing message returned for an idempotent retry", body = MessageResponse),
         (status = 403, description = "Not a conversation participant", body = ErrorResponse)
     )
 )]
@@ -691,8 +696,20 @@ pub(crate) async fn send_message(
     Path(conversation_id): Path<Uuid>,
     Json(request): Json<SendMessageRequest>,
 ) -> Result<(StatusCode, Json<MessageResponse>), AppError> {
-    let event = service::send_message(&state, identity, conversation_id, &request.content).await?;
-    Ok((StatusCode::CREATED, Json(event.message)))
+    let event = service::send_message(
+        &state,
+        identity,
+        conversation_id,
+        &request.content,
+        request.client_message_id,
+    )
+    .await?;
+    let status = if event.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(event.message)))
 }
 
 /// Add an existing user to a group; only group admins may do so.
@@ -1403,6 +1420,7 @@ pub(super) fn message_from_row(row: &tokio_postgres::Row) -> MessageResponse {
         conversation_id: row.get("conversation_id"),
         sender_id: row.get("sender_id"),
         content: row.get("content"),
+        client_message_id: row.get("client_message_id"),
         created_at: created_at.to_rfc3339(),
         updated_at: updated_at.to_rfc3339(),
     }

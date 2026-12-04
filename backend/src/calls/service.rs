@@ -96,6 +96,9 @@ fn ring_timeout_secs(state: &AppState) -> f64 {
 
 /// Publish a committed call transition to both participants on every instance.
 pub(crate) fn publish_call(state: &AppState, call: CallResponse) {
+    state
+        .metrics
+        .record_rtc_transition(call.call_type.as_db(), call.status.as_metric());
     let _ = state
         .messaging_events
         .publish(MessagingEvent::CallChanged(CallChangedEvent { call }));
@@ -129,6 +132,7 @@ pub(crate) async fn invite(
         .get()
         .await
         .map_err(|error| db_error(error, "checking out a database connection"))?;
+    let _db_timer = state.metrics.time_db_operation("call_invite");
     let transaction = client
         .transaction()
         .await
@@ -463,6 +467,7 @@ pub(crate) async fn end_disconnected_call(
         .get()
         .await
         .map_err(|error| db_error(error, "checking out a database connection"))?;
+    let _db_timer = state.metrics.time_db_operation("call_transition");
     client
         .query_opt(
             &format!(

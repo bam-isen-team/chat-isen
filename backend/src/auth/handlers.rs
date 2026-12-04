@@ -373,17 +373,19 @@ pub async fn login(
         tracing::error!(cause = %err, "db pool checkout failed during login");
         AppError::Internal
     })?;
-    let user = client
+    let lookup_timer = state.metrics.time_db_operation("auth_login_lookup");
+    let lookup = client
         .query_opt(
             "SELECT id, token_version, username, email, display_name, password_hash \
              FROM users WHERE lower(email) = lower($1)",
             &[&req.email],
         )
-        .await
-        .map_err(|err| {
-            tracing::error!(cause = %err, "looking up login account failed");
-            AppError::Internal
-        })?;
+        .await;
+    drop(lookup_timer);
+    let user = lookup.map_err(|err| {
+        tracing::error!(cause = %err, "looking up login account failed");
+        AppError::Internal
+    })?;
 
     let Some(user) = user else {
         // Pay the same Argon2 cost for an unknown email as for a known one,

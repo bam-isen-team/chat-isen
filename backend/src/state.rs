@@ -3,6 +3,7 @@
 use crate::calls::presence::PresenceRegistry;
 use crate::config::Config;
 use crate::messaging::MessagingEventBus;
+use crate::metrics::AppMetrics;
 use crate::redis_bus::RedisRuntime;
 use crate::websocket::{PresenceStore, WsTicketStore};
 
@@ -13,6 +14,8 @@ pub struct AppState {
     pub(crate) pool: deadpool_postgres::Pool,
     /// Immutable settings shared across the application.
     pub(crate) config: std::sync::Arc<Config>,
+    /// Process-local HTTP, workflow and database telemetry.
+    pub(crate) metrics: std::sync::Arc<AppMetrics>,
     /// Short-lived one-use tickets used to authenticate WebSocket connections.
     pub(crate) ws_tickets: std::sync::Arc<WsTicketStore>,
     /// Broadcast channel for messages committed by the messaging module.
@@ -38,6 +41,7 @@ impl AppState {
         Self {
             pool,
             config,
+            metrics: std::sync::Arc::new(AppMetrics::new()),
             ws_tickets: std::sync::Arc::new(WsTicketStore::default()),
             messaging_events,
             redis,

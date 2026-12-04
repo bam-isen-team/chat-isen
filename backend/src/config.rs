@@ -137,6 +137,8 @@ pub struct Config {
     pub(crate) jwt_secret: String,
     /// Socket address where the HTTP listener accepts connections.
     pub(crate) bind_addr: SocketAddr,
+    /// Loopback-only socket address used by the Prometheus metrics listener.
+    pub(crate) metrics_bind_addr: SocketAddr,
     /// Optional Redis URL used by the cross-instance event bus.
     pub(crate) redis_url: Option<String>,
     /// Origins allowed by the HTTP CORS policy.
@@ -154,6 +156,9 @@ impl Config {
             database_url,
             jwt_secret,
             bind_addr,
+            metrics_bind_addr: "127.0.0.1:9090"
+                .parse()
+                .expect("static metrics bind address is valid"),
             redis_url: None,
             cors_allowed_origins: vec![HeaderValue::from_static("http://localhost:5173")],
             calls: CallSettings::default(),
@@ -183,8 +188,10 @@ impl Config {
         Ok(self)
     }
 
-    /// Read database, token, bind, Redis, call, TURN and optional CORS settings from the environment.
+    /// Read database, token, bind, Redis, call, TURN, metrics and optional CORS settings from the environment.
     ///
+    /// Optional metrics variable: `METRICS_BIND_ADDR` (default
+    /// `127.0.0.1:9090`; keep it private to the host).
     /// Optional call variables: `CALL_RING_TIMEOUT_SECS` (default 30),
     /// `STUN_URLS` and `TURN_URLS` (comma-separated), `TURN_SHARED_SECRET`
     /// (required with `TURN_URLS`) and `TURN_CREDENTIAL_TTL_SECS` (default 14400).
@@ -199,6 +206,10 @@ impl Config {
             std::env::var("JWT_SECRET")?,
             std::env::var("BACKEND_BIND_ADDR")?.parse()?,
         );
+
+        if let Ok(address) = std::env::var("METRICS_BIND_ADDR") {
+            config.metrics_bind_addr = address.parse()?;
+        }
 
         if let Ok(redis_url) = std::env::var("REDIS_URL") {
             config = config.with_redis_url(redis_url)?;
@@ -259,6 +270,11 @@ impl Config {
     pub fn bind_addr(&self) -> SocketAddr {
         self.bind_addr
     }
+
+    /// Return the address used by the private Prometheus listener.
+    pub fn metrics_bind_addr(&self) -> SocketAddr {
+        self.metrics_bind_addr
+    }
 }
 
 #[cfg(test)]
@@ -280,6 +296,14 @@ mod tests {
         let config = test_config();
 
         assert!(config.redis_url.is_none());
+    }
+
+    #[rstest]
+    fn metrics_listener_defaults_to_loopback() {
+        assert_eq!(
+            test_config().metrics_bind_addr(),
+            "127.0.0.1:9090".parse().expect("valid loopback address")
+        );
     }
 
     #[rstest]

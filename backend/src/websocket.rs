@@ -310,6 +310,25 @@ enum WsClientFrame {
     },
 }
 
+impl WsClientFrame {
+    fn metric_name(&self) -> &'static str {
+        match self {
+            Self::CallInvite { .. } => "call_invite",
+            Self::CallAccept { .. } => "call_accept",
+            Self::CallReject { .. } => "call_reject",
+            Self::CallHangup { .. } => "call_hangup",
+            Self::WebRtcOffer { .. } => "webrtc_offer",
+            Self::WebRtcAnswer { .. } => "webrtc_answer",
+            Self::WebRtcIceCandidate { .. } => "webrtc_ice_candidate",
+            Self::SendMessage { .. } => "message_send",
+            Self::Subscribe { .. } => "conversation_subscribe",
+            Self::Typing { .. } => "typing",
+            Self::MessageDelivered { .. } => "message_delivered",
+            Self::MessageRead { .. } => "message_read",
+        }
+    }
+}
+
 /// Application event sent to an authenticated WebSocket client.
 #[derive(Debug, Serialize)]
 #[serde(tag = "type")]
@@ -557,15 +576,18 @@ pub(crate) async fn websocket_upgrade(
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
     let first_frame = tokio::time::timeout(WS_AUTH_TIMEOUT, socket.recv()).await;
     let Ok(Some(Ok(Message::Text(text)))) = first_frame else {
+        state.metrics.record_auth_attempt("websocket", false);
         close_unauthorized(&mut socket).await;
         return;
     };
 
     let Ok(frame) = serde_json::from_str::<WsAuthenticationFrame>(&text) else {
+        state.metrics.record_auth_attempt("websocket", false);
         close_unauthorized(&mut socket).await;
         return;
     };
     if frame.frame_type != "auth" {
+        state.metrics.record_auth_attempt("websocket", false);
         close_unauthorized(&mut socket).await;
         return;
     }
@@ -573,6 +595,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
     let ticket_identity = match state.ws_tickets.consume(&frame.ticket) {
         Ok(Some(identity)) => identity,
         Ok(None) | Err(()) => {
+            state.metrics.record_auth_attempt("websocket", false);
             close_unauthorized(&mut socket).await;
             return;
         }
@@ -581,10 +604,12 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         .await
         .is_err()
     {
+        state.metrics.record_auth_attempt("websocket", false);
         close_unauthorized(&mut socket).await;
         return;
     }
 
+    state.metrics.record_auth_attempt("websocket", true);
     let identity = AuthIdentity {
         user_id: ticket_identity.user_id,
         token_version: ticket_identity.token_version,
@@ -594,6 +619,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
 
 /// Restore authorized conversation rooms and process client commands and events.
 async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identity: AuthIdentity) {
+    let _active_connection = state.metrics.track_ws_connection();
     // Subscribe before loading room state so messages committed during setup
     // are buffered and can be delivered after the initial confirmation.
     let mut message_events = state.messaging_events.subscribe();
@@ -883,6 +909,7 @@ async fn handle_client_frame(
     let frame = match serde_json::from_str::<WsClientFrame>(text) {
         Ok(frame) => frame,
         Err(_) => {
+            state.metrics.record_ws_event("invalid");
             let _ = send_server_frame(
                 socket,
                 &WsServerFrame::Error {
@@ -893,6 +920,7 @@ async fn handle_client_frame(
             return;
         }
     };
+    state.metrics.record_ws_event(frame.metric_name());
 
     let (call_id, result) = match frame {
         WsClientFrame::CallInvite {

@@ -5,6 +5,7 @@
 #   - db/       : PostgreSQL — schema created by init.sql on first boot
 #   - backend/  : Rust/Axum API
 #   - Redis image: ephemeral cross-instance event fan-out
+#   - coturn    : local-only STUN/TURN server for browser calls
 #   - frontend/ : Preact SPA   (to come)
 #
 # Database credentials come from the .env file at the repository root
@@ -24,6 +25,9 @@ services:
       BACKEND_BIND_ADDR: ${BACKEND_BIND_ADDR:-0.0.0.0:3000}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/}
+      STUN_URLS: ${STUN_URLS:-stun:127.0.0.1:3478}
+      TURN_URLS: ${TURN_URLS:-turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp}
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:?Set TURN_SHARED_SECRET in .env (see .env.example)}
       RUST_LOG: ${RUST_LOG:-info}
     ports:
       - "${BACKEND_PORT:-3000}:3000"
@@ -36,6 +40,28 @@ services:
         condition: service_healthy
       redis:
         condition: service_started
+      coturn:
+        condition: service_started
+
+  # Loopback binding plus host networking avoids publishing thousands of UDP
+  # ports. Use this local service only on a Linux development host.
+  coturn:
+    build:
+      context: ./docker/turn
+    container_name: chat-isen-coturn
+    restart: unless-stopped
+    network_mode: host
+    tmpfs:
+      - /tmp:mode=1777
+    environment:
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:?Set TURN_SHARED_SECRET in .env (see .env.example)}
+      TURN_MIN_PORT: ${TURN_MIN_PORT:-49152}
+      TURN_MAX_PORT: ${TURN_MAX_PORT:-49200}
+    healthcheck:
+      test: ["CMD", "turnutils_stunclient", "127.0.0.1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   redis:
     image: redis:7-alpine

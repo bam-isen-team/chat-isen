@@ -5,7 +5,8 @@ and Preact frontend.
 
 ## Backend development with Docker
 
-Requirements: Docker with the Compose plugin.
+Requirements: Docker with the Compose plugin on Linux. The local Coturn
+service uses host networking and binds only to loopback.
 
 1. If you do not already have a `.env` file, create one from the example and
    adjust values if needed:
@@ -14,7 +15,15 @@ Requirements: Docker with the Compose plugin.
    cp .env.example .env
    ```
 
-2. Build and start the backend, PostgreSQL, and Redis Pub/Sub:
+2. Generate a development-only shared secret and put it in `.env` as
+   `TURN_SHARED_SECRET` (it must be the same value used by the backend and
+   local Coturn):
+
+   ```sh
+   openssl rand -base64 48
+   ```
+
+3. Build and start the backend, PostgreSQL, Redis Pub/Sub, and local Coturn:
 
    ```sh
    docker compose up --build
@@ -29,13 +38,13 @@ Requirements: Docker with the Compose plugin.
    container; restart it with `docker compose restart backend` after editing
    Rust code to rebuild and load the changes.
 
-3. Stop the services while keeping the database data:
+4. Stop the services while keeping the database data:
 
    ```sh
    docker compose down
    ```
 
-4. Reset the local database and apply all migrations from scratch:
+5. Reset the local database and apply all migrations from scratch:
 
    ```sh
    docker compose down -v
@@ -50,6 +59,10 @@ Requirements: Docker with the Compose plugin.
 The checked-in `.env.example` contains local development credentials only.
 Keep real `.env` values private and replace the sample JWT signing secret for
 any shared environment.
+
+See [docs/deployment.md](docs/deployment.md) for local STUN/TURN setup,
+authenticated ICE configuration, and the GCP deployment and verification
+steps.
 
 ## Cross-instance WebSocket integration test
 

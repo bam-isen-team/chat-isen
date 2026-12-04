@@ -14,6 +14,7 @@ const SEARCH_MAX_LENGTH = 50; // limite du backend sur « q »
 const GROUP_NAME_MAX = 100; // limite du backend
 
 interface Props {
+	mode: 'direct' | 'group';
 	onCreated: (conversation: Conversation) => void;
 	onCancel: () => void;
 	onUnauthorized: (error: unknown) => boolean;
@@ -24,12 +25,10 @@ function label(user: UserSearchResult): string {
 }
 
 /**
- * Création d'une conversation : on cherche les personnes par nom d'utilisateur
- * (GET /users/search) puis on les sélectionne.
- * - une personne, sans nom de groupe → conversation privée (POST /conversations/direct)
- * - plusieurs personnes, ou un nom de groupe → groupe (POST /conversations/groups)
+ * Création d'une conversation : le mode est choisi explicitement entre un
+ * message privé (un destinataire) et un groupe nommé (plusieurs membres).
  */
-export function NewConversationForm({ onCreated, onCancel, onUnauthorized }: Props) {
+export function NewConversationForm({ mode, onCreated, onCancel, onUnauthorized }: Props) {
 	const [query, setQuery] = useState('');
 	const [results, setResults] = useState<UserSearchResult[]>([]);
 	const [searchState, setSearchState] = useState<'idle' | 'loading' | 'done' | 'error' | 'unavailable'>('idle');
@@ -69,11 +68,11 @@ export function NewConversationForm({ onCreated, onCancel, onUnauthorized }: Pro
 
 	const selectedIds = new Set(selected.map((u) => u.id));
 	const suggestions = results.filter((u) => !selectedIds.has(u.id));
-	const isGroup = selected.length > 1 || name.trim().length > 0;
+	const isGroup = mode === 'group';
 
 	function select(user: UserSearchResult) {
-		setSelected((list) => [...list, user]);
-		setQuery('');
+		setSelected((list) => (mode === 'direct' ? [user] : [...list, user]));
+		if (mode === 'group') setQuery('');
 		setError('');
 	}
 
@@ -84,19 +83,20 @@ export function NewConversationForm({ onCreated, onCancel, onUnauthorized }: Pro
 	async function handleSubmit(event: TargetedSubmitEvent<HTMLFormElement>) {
 		event.preventDefault();
 		if (selected.length === 0) {
-			setError('Choisissez au moins une personne.');
+			setError(mode === 'group' ? 'Choisissez au moins une personne.' : 'Choisissez un utilisateur.');
+			return;
+		}
+		if (mode === 'group' && !name.trim()) {
+			setError('Saisissez un nom pour le groupe.');
 			return;
 		}
 		setError('');
 		setIsSubmitting(true);
 		try {
-			const groupName = name.trim();
-			const conversation = isGroup
-				? await createGroupConversation(
-					groupName || null,
-					selected.map((u) => u.id),
-				)
-				: await createDirectConversation(selected[0].id);
+			const conversation =
+				mode === 'group'
+					? await createGroupConversation(name.trim(), selected.map((u) => u.id))
+					: await createDirectConversation(selected[0].id);
 			onCreated(conversation);
 		} catch (err) {
 			if (onUnauthorized(err)) return;
@@ -112,7 +112,25 @@ export function NewConversationForm({ onCreated, onCancel, onUnauthorized }: Pro
 
 	return (
 		<form class="chat-new" onSubmit={handleSubmit}>
-			<label for="chat-new-search">Rechercher un utilisateur</label>
+			<h3>{isGroup ? 'Nouveau groupe' : 'Message privé'}</h3>
+			{isGroup && (
+				<>
+					<label for="chat-new-name">Nom du groupe</label>
+					<input
+						id="chat-new-name"
+						type="text"
+						placeholder="Nom du groupe"
+						maxLength={GROUP_NAME_MAX}
+						value={name}
+						onInput={(e) => setName(e.currentTarget.value)}
+						autoComplete="off"
+						required
+					/>
+				</>
+			)}
+			<label for="chat-new-search">
+				{isGroup ? 'Ajouter des membres' : 'Rechercher un utilisateur'}
+			</label>
 			<input
 				id="chat-new-search"
 				type="search"
@@ -121,6 +139,7 @@ export function NewConversationForm({ onCreated, onCancel, onUnauthorized }: Pro
 				maxLength={SEARCH_MAX_LENGTH}
 				onInput={(e) => setQuery(e.currentTarget.value)}
 				autoComplete="off"
+				disabled={mode === 'direct' && selected.length > 0}
 			/>
 
 			{selected.length > 0 && (
@@ -154,7 +173,10 @@ export function NewConversationForm({ onCreated, onCancel, onUnauthorized }: Pro
 					<p class="chat-new-hint">Aucun utilisateur trouvé.</p>
 				)}
 			</div>
-			{suggestions.length > 0 && searchState !== 'error' && searchState !== 'unavailable' && (
+			{suggestions.length > 0 &&
+				!(mode === 'direct' && selected.length > 0) &&
+				searchState !== 'error' &&
+				searchState !== 'unavailable' && (
 				<ul class="chat-new-suggestions" aria-label="Résultats de la recherche">
 					{suggestions.map((u) => (
 						<li key={u.id}>
@@ -170,22 +192,11 @@ export function NewConversationForm({ onCreated, onCancel, onUnauthorized }: Pro
 			)}
 
 			{selected.length > 0 && (
-				<>
-					<label for="chat-new-name">Nom du groupe (facultatif)</label>
-					<input
-						id="chat-new-name"
-						type="text"
-						maxLength={GROUP_NAME_MAX}
-						value={name}
-						onInput={(e) => setName(e.currentTarget.value)}
-						autoComplete="off"
-					/>
-					<p class="chat-new-hint">
-						{isGroup
-							? `Un groupe sera créé avec ${selected.length} personne${selected.length > 1 ? 's' : ''}.`
-							: 'Une conversation privée sera créée.'}
-					</p>
-				</>
+				<p class="chat-new-hint">
+					{isGroup
+						? `${selected.length} membre${selected.length > 1 ? 's' : ''} sélectionné${selected.length > 1 ? 's' : ''}.`
+						: 'Une conversation privée sera créée avec cet utilisateur.'}
+				</p>
 			)}
 
 			{error && (
@@ -198,7 +209,7 @@ export function NewConversationForm({ onCreated, onCancel, onUnauthorized }: Pro
 					Annuler
 				</button>
 				<button type="submit" disabled={isSubmitting || selected.length === 0}>
-					{isSubmitting ? 'Création…' : 'Créer'}
+					{isSubmitting ? 'Création…' : isGroup ? 'Créer le groupe' : 'Créer la conversation'}
 				</button>
 			</div>
 		</form>

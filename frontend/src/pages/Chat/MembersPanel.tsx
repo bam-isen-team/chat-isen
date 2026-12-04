@@ -1,6 +1,6 @@
 import type { Ref } from 'preact';
-import { useState } from 'preact/hooks';
-import type { Conversation, Participant, User } from '../../api/client';
+import { useEffect, useState } from 'preact/hooks';
+import { searchUsers, type Conversation, type Participant, type User, type UserSearchResult } from '../../api/client';
 import type { SocketStatus } from '../../api/socket';
 
 /** Statut de présence connu pour chaque utilisateur (null : pas encore reçu du serveur). */
@@ -11,6 +11,7 @@ type MemberStatus = 'online' | 'offline' | 'unknown';
 /** Actions de gestion du groupe ; chacune renvoie un message d'erreur, ou null en cas de succès. */
 export interface GroupActions {
 	rename: (name: string | null) => Promise<string | null>;
+	addMember: (userId: string) => Promise<string | null>;
 	removeMember: (userId: string) => Promise<string | null>;
 	changeRole: (userId: string, role: 'admin' | 'member') => Promise<string | null>;
 	leave: () => Promise<string | null>;
@@ -31,6 +32,7 @@ interface Props {
 	myStatus: SocketStatus;
 	presence: PresenceMap;
 	actions: GroupActions;
+	onUnauthorized: (error: unknown) => boolean;
 	onClose: () => void;
 	closeButtonRef: Ref<HTMLButtonElement>;
 }
@@ -58,6 +60,7 @@ export function MembersPanel({
 	myStatus,
 	presence,
 	actions,
+	onUnauthorized,
 	onClose,
 	closeButtonRef,
 }: Props) {
@@ -67,6 +70,10 @@ export function MembersPanel({
 	const [nameDraft, setNameDraft] = useState('');
 	const [busy, setBusy] = useState(false);
 	const [actionError, setActionError] = useState('');
+	const [isAddingMembers, setIsAddingMembers] = useState(false);
+	const [addQuery, setAddQuery] = useState('');
+	const [addResults, setAddResults] = useState<UserSearchResult[]>([]);
+	const [addSearchState, setAddSearchState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
 
 	const participants = conversation?.participants;
 	const isGroup = conversation?.kind === 'group';
@@ -96,6 +103,33 @@ export function MembersPanel({
 	const isOnlyMember = members.length <= 1;
 	/** Le backend refuse qu'un dernier admin parte tant qu'il reste d'autres membres. */
 	const mustPromoteBeforeLeaving = isOnlyAdmin && !isOnlyMember;
+	const memberIds = new Set(members.map((member) => member.user_id));
+	const addSuggestions = addResults.filter((user) => !memberIds.has(user.id));
+
+	useEffect(() => {
+		const query = addQuery.trim();
+		if (!isAddingMembers || !isAdmin || !query) {
+			setAddResults([]);
+			setAddSearchState('idle');
+			return;
+		}
+		const controller = new AbortController();
+		setAddSearchState('loading');
+		const timer = setTimeout(async () => {
+			try {
+				setAddResults(await searchUsers(query, controller.signal));
+				setAddSearchState('done');
+			} catch (error) {
+				if (controller.signal.aborted) return;
+				if (onUnauthorized(error)) return;
+				setAddSearchState('error');
+			}
+		}, 250);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	}, [addQuery, isAddingMembers, isAdmin, onUnauthorized]);
 
 	async function run(action: () => Promise<string | null>, onDone?: () => void) {
 		setBusy(true);
@@ -135,6 +169,11 @@ export function MembersPanel({
 		setPending(null);
 		setNameDraft(conversation?.name ?? '');
 		setIsRenaming(true);
+	}
+
+	function addMember(user: UserSearchResult) {
+		setActionError('');
+		void run(() => actions.addMember(user.id), () => setAddQuery(''));
 	}
 
 	function submitRename(event: Event) {
@@ -309,6 +348,52 @@ export function MembersPanel({
 					<p class="chat-members-error" role="alert">
 						{actionError}
 					</p>
+				)}
+				{isAdmin && (
+					<>
+						<button
+							type="button"
+							class="chat-members-action"
+							aria-expanded={isAddingMembers}
+							onClick={() => {
+								setIsAddingMembers((open) => !open);
+								setAddQuery('');
+								setActionError('');
+							}}
+						>
+							{isAddingMembers ? 'Fermer l’ajout de membres' : 'Ajouter des membres'}
+						</button>
+						{isAddingMembers && (
+							<div class="chat-members-add">
+								<label for="chat-add-member">Rechercher un utilisateur</label>
+								<input
+									id="chat-add-member"
+									type="search"
+									value={addQuery}
+									maxLength={50}
+									onInput={(event) => setAddQuery(event.currentTarget.value)}
+									autoComplete="off"
+								/>
+								{addSearchState === 'loading' && <p>Recherche…</p>}
+								{addSearchState === 'error' && (
+									<p class="chat-members-error" role="alert">La recherche a échoué, réessayez.</p>
+								)}
+								{addSearchState === 'done' && addSuggestions.length === 0 && (
+									<p>Aucun nouvel utilisateur trouvé.</p>
+								)}
+								<ul class="chat-members-add-results">
+									{addSuggestions.map((user) => (
+										<li key={user.id}>
+											<button type="button" onClick={() => addMember(user)} disabled={busy}>
+												<span>{user.display_name || user.username}</span>
+												<span>@{user.username}</span>
+											</button>
+										</li>
+									))}
+								</ul>
+							</div>
+						)}
+					</>
 				)}
 				{isAdmin && (
 					<button type="button" class="chat-members-action" onClick={startRename}>

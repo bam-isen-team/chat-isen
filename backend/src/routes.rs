@@ -29,6 +29,7 @@ use crate::state::AppState;
         crate::auth::handlers::refresh,
         crate::auth::handlers::logout,
         crate::auth::handlers::me,
+        crate::auth::handlers::update_me,
         crate::users::search_users,
         crate::messaging::handlers::create_direct_conversation,
         crate::messaging::handlers::create_group_conversation,
@@ -53,6 +54,7 @@ use crate::state::AppState;
             crate::auth::handlers::LoginRequest,
             crate::auth::handlers::AuthResponse,
             crate::auth::handlers::UserResponse,
+            crate::auth::handlers::UpdateProfileRequest,
             crate::error::ErrorResponse,
             crate::messaging::handlers::CreateDirectRequest,
             crate::messaging::handlers::CreateGroupRequest,
@@ -121,7 +123,10 @@ pub fn build_router(state: AppState) -> Router {
         ));
 
     let current_user_route = Router::new()
-        .route("/auth/me", get(crate::auth::handlers::me))
+        .route(
+            "/auth/me",
+            get(crate::auth::handlers::me).patch(crate::auth::handlers::update_me),
+        )
         .route("/auth/ws-ticket", post(crate::websocket::create_ws_ticket));
     let user_routes = Router::new().route("/users/search", get(crate::users::search_users));
     let logout_route = Router::new().route("/auth/logout", post(crate::auth::handlers::logout));
@@ -381,6 +386,23 @@ mod tests {
             )
             .await
             .expect("call route response");
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn profile_update_requires_an_access_token() {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .method(axum::http::Method::PATCH)
+                    .uri("/auth/me")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"display_name":"Updated"}"#))
+                    .expect("build profile update request"),
+            )
+            .await
+            .expect("profile update response");
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }

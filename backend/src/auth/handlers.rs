@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 // 500 on a valid-looking payload, not as a clean 400.
 const USERNAME_MIN: usize = 3;
 const USERNAME_MAX: usize = 32;
+const DISPLAY_NAME_MAX: usize = 64;
 // Pragmatic email check (full RFC 5322 parsing is deliberately out of scope).
 const EMAIL_MAX: usize = 254;
 // Password policy: a project decision (neither the schema nor ADR-001 fix
@@ -49,6 +50,13 @@ pub struct LoginRequest {
     email: String,
     /// Plaintext candidate checked against the stored Argon2id hash.
     password: String,
+}
+
+/// Profile fields that the authenticated user may update.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct UpdateProfileRequest {
+    /// Name displayed in conversations, limited to 64 characters.
+    display_name: String,
 }
 
 /// JSON body returned after account creation, login, or token refresh.
@@ -108,6 +116,18 @@ impl RegisterRequest {
             )));
         }
 
+        Ok(())
+    }
+}
+
+impl UpdateProfileRequest {
+    fn validate(&self) -> Result<(), AppError> {
+        let length = self.display_name.trim().chars().count();
+        if !(1..=DISPLAY_NAME_MAX).contains(&length) {
+            return Err(AppError::Validation(format!(
+                "display_name must contain 1 to {DISPLAY_NAME_MAX} characters"
+            )));
+        }
         Ok(())
     }
 }
@@ -695,10 +715,61 @@ pub(crate) async fn me(
     }))
 }
 
+/// Update the authenticated user's display name.
+#[utoipa::path(
+    patch,
+    path = "/auth/me",
+    tag = "Auth",
+    security(("BearerAuth" = [])),
+    request_body = UpdateProfileRequest,
+    responses(
+        (status = 200, description = "Updated current user profile", body = UserResponse),
+        (status = 400, description = "Invalid display name", body = ErrorResponse),
+        (status = 401, description = "Missing, invalid, or expired access token", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    )
+)]
+pub(crate) async fn update_me(
+    State(state): State<AppState>,
+    identity: AuthIdentity,
+    Json(request): Json<UpdateProfileRequest>,
+) -> Result<Json<UserResponse>, AppError> {
+    request.validate()?;
+    crate::messaging::handlers::validate_identity(&state, identity).await?;
+    let display_name = request.display_name.trim();
+    let client = state.pool.get().await.map_err(|err| {
+        tracing::error!(cause = %err, "db pool checkout failed while updating current user");
+        AppError::Internal
+    })?;
+    let user = client
+        .query_opt(
+            "UPDATE users SET display_name = $2, updated_at = now() \
+             WHERE id = $1 \
+             RETURNING id, username, email, display_name",
+            &[&identity.user_id, &display_name],
+        )
+        .await
+        .map_err(|err| {
+            tracing::error!(cause = %err, "updating current user profile failed");
+            AppError::Internal
+        })?
+        .ok_or(AppError::Unauthenticated)?;
+
+    Ok(Json(UserResponse {
+        id: user.get("id"),
+        username: user.get("username"),
+        email: user.get("email"),
+        display_name: user.get("display_name"),
+    }))
+}
+
 #[cfg(test)]
 /// Validation and cookie-parsing tests for the authentication request helpers.
 mod tests {
-    use super::{LoginRequest, PASSWORD_MAX, RegisterRequest, refresh_token_from_headers};
+    use super::{
+        LoginRequest, PASSWORD_MAX, RegisterRequest, UpdateProfileRequest,
+        refresh_token_from_headers,
+    };
     use axum::http::{HeaderMap, HeaderValue, header};
     use rstest::{fixture, rstest};
 
@@ -725,6 +796,22 @@ mod tests {
     #[rstest]
     fn accepts_a_valid_registration_payload(valid_request: RegisterRequest) {
         assert!(valid_request.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_display_names() {
+        for display_name in ["   ".to_owned(), "x".repeat(65)] {
+            let request = UpdateProfileRequest { display_name };
+            assert!(request.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn accepts_valid_display_names() {
+        for display_name in ["  Alex  ".to_owned(), "x".repeat(64)] {
+            let request = UpdateProfileRequest { display_name };
+            assert!(request.validate().is_ok());
+        }
     }
 
     /// Reject usernames that violate length or allowed-character constraints.

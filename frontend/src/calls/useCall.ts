@@ -17,6 +17,7 @@ import { CallSession } from './callSession';
 import { captureLocalMedia, MediaAccessError, stopStream } from './media';
 import type {
 	CallSignaling,
+	CallQualityStats,
 	CallStatus,
 	CallType,
 	EndReason,
@@ -37,6 +38,7 @@ export interface CallState {
 	localStream: MediaStream | null;
 	micOn: boolean;
 	camOn: boolean;
+	callStats: CallQualityStats | null;
 	status: CallStatus;
 	/** Début de la conversation (premier participant connecté), pour la durée affichée. */
 	startedAt: number | null;
@@ -56,6 +58,7 @@ const IDLE: CallState = {
 	localStream: null,
 	micOn: true,
 	camOn: true,
+	callStats: null,
 	status: 'connecting',
 	startedAt: null,
 	error: '',
@@ -147,6 +150,9 @@ export function useCall(options: UseCallOptions) {
 				receiveVideo: stateRef.current.callType === 'video',
 				sendSignal: (to, payload) => optionsRef.current.signaling.signal(callId, to, payload),
 				onChange: syncPeers,
+				onStats: (callStats) => {
+					if (stateRef.current.callId === callId) set({ callStats });
+				},
 				onPeerFailed: (userId) => {
 					sessionRef.current?.removePeer(userId);
 					if (sessionRef.current && sessionRef.current.getPeers().length === 0) {
@@ -316,6 +322,7 @@ export function useCall(options: UseCallOptions) {
 					}
 					set({ phase: 'active' });
 					for (const userId of event.participants) void session.connect(userId, true);
+					session.startStats();
 					syncPeers();
 					break;
 				}
@@ -329,6 +336,7 @@ export function useCall(options: UseCallOptions) {
 					set({ phase: 'active' });
 					// Le nouvel arrivant nous enverra son offre ; on prépare la connexion.
 					void session.connect(event.userId, false).then(syncPeers);
+					session.startStats();
 					break;
 				}
 				case 'participant-left': {

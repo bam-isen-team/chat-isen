@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ExpandIcon, HangUpIcon, MicIcon, MinimizeIcon, VideoIcon } from './icons';
 import type { CallController } from './useCall';
-import type { PeerInfo } from './types';
+import type { CallQualityStats, PeerInfo } from './types';
 
 interface Props {
 	call: CallController;
@@ -61,6 +61,59 @@ function SelfView({ stream, camOn, hasCamera }: { stream: MediaStream | null; ca
 			{/* Aperçu local toujours muet : on ne doit pas s'entendre soi-même. */}
 			<video ref={ref} autoPlay playsInline muted class="call-video is-mirrored" aria-label="Votre caméra" />
 			{!showVideo && <span class="call-self-label">{hasCamera ? 'Caméra coupée' : 'Audio seul'}</span>}
+		</div>
+	);
+}
+
+type QualityLevel = 'good' | 'fair' | 'poor' | 'measuring';
+
+/** Assigns a simple signal level from the most useful live network measurements. */
+function qualityLevel(stats: CallQualityStats | null): QualityLevel {
+	if (!stats || (stats.rttMs === null && stats.packetLossPercent === null)) return 'measuring';
+	if ((stats.rttMs ?? 0) >= 300 || (stats.packetLossPercent ?? 0) >= 5) return 'poor';
+	if ((stats.rttMs ?? 0) >= 150 || (stats.packetLossPercent ?? 0) >= 2) return 'fair';
+	return 'good';
+}
+
+function formatMetric(value: number | null, digits = 0): string {
+	return value === null ? '—' : value.toFixed(digits);
+}
+
+/** Compact quality badge with an expandable live metrics panel. */
+function QualityIndicator({ stats }: { stats: CallQualityStats | null }) {
+	const [expanded, setExpanded] = useState(false);
+	const level = qualityLevel(stats);
+	const label = level === 'measuring' ? 'Measuring connection quality' : `Connection quality: ${level}`;
+	const connection = stats?.connectionType === 'relay' ? 'TURN relay' : stats?.connectionType === 'unknown' ? 'Unknown' : `P2P (${stats?.connectionType})`;
+
+	return (
+		<div class="call-quality">
+			<button
+				type="button"
+				class={`call-quality-button is-${level}`}
+				aria-expanded={expanded}
+				aria-controls="call-quality-details"
+				aria-label={`${label}. ${expanded ? 'Hide' : 'Show'} call statistics`}
+				title={label}
+				onClick={() => setExpanded(!expanded)}
+			>
+				<span class="call-quality-bars" aria-hidden="true"><i /><i /><i /></span>
+				<span>{level === 'measuring' ? 'Measuring…' : level[0].toUpperCase() + level.slice(1)}</span>
+			</button>
+			{expanded && (
+				<section class="call-quality-details" id="call-quality-details" aria-label="Call statistics" aria-live="polite">
+					<h3>Call stats</h3>
+					<dl>
+						<div><dt>Round-trip time</dt><dd>{formatMetric(stats?.rttMs ?? null)} ms</dd></div>
+						<div><dt>Packet loss</dt><dd>{formatMetric(stats?.packetLossPercent ?? null, 1)}%</dd></div>
+						<div><dt>Jitter</dt><dd>{formatMetric(stats?.jitterMs ?? null, 1)} ms</dd></div>
+						<div><dt>Inbound bitrate</dt><dd>{formatMetric(stats?.inboundBitrateKbps ?? null)} kbps</dd></div>
+						<div><dt>Outbound bitrate</dt><dd>{formatMetric(stats?.outboundBitrateKbps ?? null)} kbps</dd></div>
+						<div><dt>Video</dt><dd>{stats?.videoResolution ? `${stats.videoResolution}${stats.videoFps === null ? '' : ` @ ${formatMetric(stats.videoFps)} fps`}` : '—'}</dd></div>
+						<div><dt>Connection</dt><dd>{connection}</dd></div>
+					</dl>
+				</section>
+			)}
 		</div>
 	);
 }
@@ -132,6 +185,7 @@ export function CallView({ call, title, nameOf }: Props) {
 						{duration}
 					</span>
 				</div>
+				<QualityIndicator stats={state.callStats} />
 				{controls}
 				<button type="button" class="call-icon-button" aria-label="Agrandir l'appel" onClick={() => setMinimized(false)}>
 					<ExpandIcon />
@@ -164,6 +218,7 @@ export function CallView({ call, title, nameOf }: Props) {
 							{duration}
 						</p>
 					</div>
+					<QualityIndicator stats={state.callStats} />
 					<button type="button" class="call-icon-button" aria-label="Réduire l'appel (Échap)" onClick={() => setMinimized(true)}>
 						<MinimizeIcon />
 					</button>

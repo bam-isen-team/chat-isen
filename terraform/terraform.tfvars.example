@@ -9,4 +9,9 @@ frontend_domain_name = "frontend.example.com"
 
 # Optional: set exact published image names once CI/CD pushes them.
 # backend_image = "europe-west9-docker.pkg.dev/your-gcp-project-id/chat-isen-images/backend:latest"
-# turn_image    = "europe-west9-docker.pkg.dev/your-gcp-project-id/chat-isen-images/coturn:latest"
+# turn_image    = "docker.io/coturn/coturn:4.7"
+
+# STUN/TURN: public DNS name (A record to the turn_public_ip output). TLS on 443 stays off
+# until a certificate is provisioned on the TURN VM.
+# turn_domain_name = "turn.example.com"
+# turn_tls_enabled = false

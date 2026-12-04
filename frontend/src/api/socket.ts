@@ -8,6 +8,7 @@
  * croissant ; l'appelant rattrape les messages manqués via REST.
  */
 import { type Conversation, createWsTicket, type Message, UnauthorizedError, websocketUrl } from './client';
+import type { ParticipantReceiptMarkers } from './receiptStatus';
 
 /**
  * Trames d'appel audio/vidéo : contrat PROPOSÉ au backend (issue #19), pas
@@ -39,13 +40,19 @@ export type CallFrame =
 export type ServerFrame =
 	| CallFrame
 	| { type: 'connection:ready' }
-	| { type: 'conversations:subscribed'; conversation_ids: string[] }
+	| {
+		type: 'conversations:subscribed';
+		conversation_ids: string[];
+		receipt_markers?: ParticipantReceiptMarkers[];
+	}
 	| { type: 'conversation:subscribed'; conversation_id: string }
 	| { type: 'message:new'; message: Message }
+	| { type: 'message:sent'; message: Message }
 	| {
 		type: 'message:read';
 		conversation_id: string;
 		message_id: string;
+		message_created_at: string;
 		user_id: string;
 		read_at: string;
 	}
@@ -53,6 +60,7 @@ export type ServerFrame =
 		type: 'message:delivered';
 		conversation_id: string;
 		message_id: string;
+		message_created_at: string;
 		user_id: string;
 		delivered_at: string;
 	}
@@ -67,7 +75,7 @@ export type ServerFrame =
 	| { type: 'error'; code: string };
 
 export type ClientFrame =
-	| { type: 'message:send'; conversation_id: string; content: string }
+	| { type: 'message:send'; conversation_id: string; content: string; client_message_id?: string }
 	| { type: 'conversation:subscribe'; conversation_id: string }
 	| { type: 'message:delivered'; conversation_id: string; message_id: string }
 	| { type: 'message:read'; conversation_id: string; message_id: string }
@@ -84,7 +92,7 @@ export type ClientFrame =
 		candidate?: RTCIceCandidateInit;
 	};
 
-export type SocketStatus = 'connecting' | 'open' | 'closed';
+export type SocketStatus = 'connecting' | 'reconnecting' | 'open' | 'closed';
 
 interface Handlers {
 	onFrame: (frame: ServerFrame) => void;
@@ -96,6 +104,12 @@ interface Handlers {
 /** Code de fermeture envoyé par le backend quand le ticket est refusé. */
 const CLOSE_UNAUTHORIZED = 4401;
 const MAX_RETRY_DELAY_MS = 30_000;
+const OUTBOUND_QUEUE_KEY = 'chatisen.ws.outbound';
+
+function randomId(): string {
+	if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+	return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
 
 export class ChatSocket {
 	private ws: WebSocket | null = null;
@@ -104,8 +118,23 @@ export class ChatSocket {
 	private stopped = false;
 	private retries = 0;
 	private retryTimer: ReturnType<typeof setTimeout> | null = null;
+	private outboundQueue: ClientFrame[] = [];
+	private sentOnConnection = new Set<string>();
+	private readonly outboundQueueKey: string;
 
-	constructor(private handlers: Handlers) {}
+	constructor(private handlers: Handlers, userId?: string) {
+		this.outboundQueueKey = userId
+			? `${OUTBOUND_QUEUE_KEY}.${userId}`
+			: OUTBOUND_QUEUE_KEY;
+		try {
+			const saved = typeof localStorage === 'undefined'
+				? null
+				: JSON.parse(localStorage.getItem(this.outboundQueueKey) ?? '[]');
+			if (Array.isArray(saved)) this.outboundQueue = saved as ClientFrame[];
+		} catch {
+			this.outboundQueue = [];
+		}
+	}
 
 	start() {
 		this.stopped = false;
@@ -118,17 +147,45 @@ export class ChatSocket {
 		this.retryTimer = null;
 		this.ws?.close(1000);
 		this.ws = null;
+		this.ready = false;
+		this.sentOnConnection.clear();
+		this.handlers.onStatus('closed');
 	}
 
 	get isOpen() {
 		return this.ws?.readyState === WebSocket.OPEN && this.ready;
 	}
 
-	/** Envoie un message si la connexion est prête ; renvoie false sinon. */
+	/** Envoie immédiatement ou conserve les frames hors ligne pertinentes pour un envoi ultérieur. */
 	send(frame: ClientFrame): boolean {
-		if (!this.isOpen || !this.ws) return false;
-		this.ws.send(JSON.stringify(frame));
-		return true;
+		if (frame.type === 'message:send' && !frame.client_message_id) {
+			frame = { ...frame, client_message_id: randomId() };
+		}
+		if (frame.type === 'message:send') {
+			this.enqueue(frame);
+			this.flushQueue();
+			return true;
+		}
+		if (this.isOpen && this.ws) {
+			this.ws.send(JSON.stringify(frame));
+			return true;
+		}
+		return false;
+	}
+
+	/** Retire un envoi de la file après qu'il a été confirmé par le serveur ou REST. */
+	confirmSent(conversationId: string, clientMessageId: string) {
+		const key = `message:send:${conversationId}:${clientMessageId}`;
+		const next = this.outboundQueue.filter((frame) =>
+			!(frame.type === 'message:send'
+				&& frame.conversation_id === conversationId
+				&& frame.client_message_id === clientMessageId),
+		);
+		if (next.length !== this.outboundQueue.length) {
+			this.outboundQueue = next;
+			this.sentOnConnection.delete(key);
+			this.persistQueue();
+		}
 	}
 
 	private async connect() {
@@ -166,6 +223,12 @@ export class ChatSocket {
 				this.ready = true;
 				this.retries = 0;
 				this.handlers.onStatus('open');
+				this.flushQueue();
+			}
+			if (frame.type === 'message:new' || frame.type === 'message:sent') {
+				if (frame.message.client_message_id) {
+					this.confirmSent(frame.message.conversation_id, frame.message.client_message_id);
+				}
 			}
 			this.handlers.onFrame(frame);
 		};
@@ -174,7 +237,7 @@ export class ChatSocket {
 			if (this.ws !== ws) return; // ancienne connexion remplacée
 			this.ws = null;
 			this.ready = false;
-			this.handlers.onStatus('closed');
+			this.sentOnConnection.clear();
 			if (this.stopped) return;
 			// 4401 : ticket refusé. Le prochain ticket passera par le refresh
 			// de l'access token ; s'il échoue, onUnauthorized sera appelé.
@@ -185,12 +248,66 @@ export class ChatSocket {
 
 	private scheduleReconnect() {
 		if (this.stopped) return;
-		this.handlers.onStatus('closed');
-		const delay = Math.min(1000 * 2 ** this.retries, MAX_RETRY_DELAY_MS);
+		this.handlers.onStatus('reconnecting');
+		const exponential = Math.min(1000 * 2 ** this.retries, MAX_RETRY_DELAY_MS);
+		const jitter = Math.floor(Math.random() * 250);
+		const delay = Math.min(exponential + jitter, MAX_RETRY_DELAY_MS);
 		this.retries += 1;
 		this.retryTimer = setTimeout(() => {
 			this.retryTimer = null;
 			void this.connect();
 		}, delay);
+	}
+
+	private enqueue(frame: ClientFrame) {
+		const alreadyQueued = this.outboundQueue.some((candidate) => {
+			if (candidate.type !== frame.type) return false;
+			if (candidate.type === 'message:send' && frame.type === 'message:send') {
+				return candidate.client_message_id === frame.client_message_id;
+			}
+			if ('conversation_id' in candidate && 'conversation_id' in frame) {
+				return candidate.conversation_id === frame.conversation_id
+					&& 'message_id' in candidate
+					&& 'message_id' in frame
+					&& candidate.message_id === frame.message_id;
+			}
+			return false;
+		});
+		if (alreadyQueued) return;
+		this.outboundQueue.push(frame);
+		this.persistQueue();
+	}
+
+	private persistQueue() {
+		if (typeof localStorage === 'undefined') return;
+		localStorage.setItem(this.outboundQueueKey, JSON.stringify(this.outboundQueue));
+	}
+
+	private flushQueue() {
+		if (!this.isOpen || !this.ws) return;
+		const remaining: ClientFrame[] = [];
+		for (const frame of this.outboundQueue) {
+			const key = this.frameKey(frame);
+			if (this.sentOnConnection.has(key)) {
+				remaining.push(frame);
+				continue;
+			}
+			try {
+				this.ws.send(JSON.stringify(frame));
+				this.sentOnConnection.add(key);
+				remaining.push(frame);
+			} catch {
+				remaining.push(frame);
+			}
+		}
+		this.outboundQueue = remaining;
+		this.persistQueue();
+	}
+
+	private frameKey(frame: ClientFrame): string {
+		if (frame.type === 'message:send') {
+			return `message:send:${frame.conversation_id}:${frame.client_message_id}`;
+		}
+		return `${frame.type}:${'conversation_id' in frame ? frame.conversation_id : ''}`;
 	}
 }

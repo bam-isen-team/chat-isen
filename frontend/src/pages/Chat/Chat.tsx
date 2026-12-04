@@ -38,6 +38,12 @@ import {
 	loadIceServers,
 	useCall,
 } from '../../calls';
+import {
+	advanceReceiptMarker,
+	mergeReceiptSnapshots,
+	resolveMessageStatus,
+	type ReceiptMarkerState,
+} from '../../api/receiptStatus';
 import { isInBackground, showMessageNotification, useSettings } from '../../settings';
 
 /** Historique chargé d'une conversation (messages du plus ancien au plus récent). */
@@ -149,8 +155,8 @@ export function Chat() {
 	const [threads, setThreads] = useState<Record<string, Thread>>({});
 	const [activeId, setActiveId] = useState<string | null>(null);
 	const [unread, setUnread] = useState<Record<string, number>>({});
-	/** Dernier message lu par chaque autre participant : conversation → utilisateur → message. */
-	const [readMarkers, setReadMarkers] = useState<Record<string, Record<string, string>>>({});
+	/** Durable delivery/read positions: conversation → participant → marker. */
+	const [receiptMarkers, setReceiptMarkers] = useState<ReceiptMarkerState>({});
 	const [socketStatus, setSocketStatus] = useState<SocketStatus>('connecting');
 	/** Présence des autres utilisateurs (null tant que le serveur n'en envoie pas). */
 	const [presence, setPresence] = useState<PresenceMap>(null);
@@ -160,6 +166,7 @@ export function Chat() {
 	/** Information passagère (par ex. « Vous avez été retiré du groupe »). */
 	const [notice, setNotice] = useState('');
 	const [draft, setDraft] = useState('');
+	const [pendingMessages, setPendingMessages] = useState<Message[]>([]);
 	const [isSending, setIsSending] = useState(false);
 	const [isCreating, setIsCreating] = useState(false);
 	// Sur mobile, une seule colonne est visible : la liste ou la conversation.
@@ -396,6 +403,15 @@ export function Chat() {
 				}
 				if (missed.length === 0) return;
 				updateThread(id, (t) => ({ ...t, messages: mergeMessages(t.messages, missed) }));
+				for (const message of missed) {
+					if (message.sender_id !== userRef.current?.id) {
+						socketRef.current?.send({
+							type: 'message:delivered',
+							conversation_id: id,
+							message_id: message.id,
+						});
+					}
+				}
 				const fromOthers = missed.filter((m) => m.sender_id !== userRef.current?.id).length;
 				if (fromOthers > 0 && id !== activeIdRef.current) {
 					setUnread((u) => ({ ...u, [id]: (u[id] ?? 0) + fromOthers }));
@@ -414,6 +430,13 @@ export function Chat() {
 			const id = message.conversation_id;
 			const me = userRef.current?.id;
 			const isMine = message.sender_id === me;
+
+			if (isMine && message.client_message_id) {
+				setPendingMessages((pending) =>
+					pending.filter((item) => item.client_message_id !== message.client_message_id),
+				);
+				socketRef.current?.confirmSent(id, message.client_message_id);
+			}
 
 			if (!conversationIdsRef.current.has(id)) void refreshConversations();
 
@@ -471,21 +494,31 @@ export function Chat() {
 			switch (frame.type) {
 				case 'conversations:subscribed':
 					// Connexion (ou reconnexion) établie : on rattrape ce qui a pu être manqué.
+					setReceiptMarkers((current) =>
+						mergeReceiptSnapshots(current, frame.receipt_markers ?? []),
+					);
 					void refreshConversations();
 					for (const id of Object.keys(threadsRef.current)) void catchUp(id);
 					break;
 				case 'message:new':
+				case 'message:sent':
 					handleIncomingMessage(frame.message);
 					break;
 				case 'message:read':
+				case 'message:delivered':
 					if (frame.user_id === userRef.current?.id) break;
-					setReadMarkers((markers) => ({
-						...markers,
-						[frame.conversation_id]: {
-							...markers[frame.conversation_id],
-							[frame.user_id]: frame.message_id,
-						},
-					}));
+					setReceiptMarkers((current) =>
+						advanceReceiptMarker(
+							current,
+							frame.conversation_id,
+							frame.user_id,
+							frame.type === 'message:read' ? 'read' : 'delivered',
+							{
+								message_id: frame.message_id,
+								message_created_at: frame.message_created_at,
+							},
+						),
+					);
 					break;
 				case 'conversation:created':
 					upsertConversation(frame.conversation);
@@ -533,12 +566,8 @@ export function Chat() {
 
 	useEffect(() => {
 		let cancelled = false;
-		const socket = new ChatSocket({
-			onFrame: (frame) => handleFrame(frame),
-			onStatus: (status) => !cancelled && setSocketStatus(status),
-			onUnauthorized: () => !cancelled && handleUnauthorized(),
-		});
-		socketRef.current = socket;
+		let socket: ChatSocket | null = null;
+		let currentUserId: string | null = null;
 
 		(async () => {
 			// Pas d'access token (nouvel onglet) : on tente le cookie de refresh.
@@ -551,18 +580,31 @@ export function Chat() {
 				if (cancelled) return;
 				setUser(me);
 				userRef.current = me;
+				currentUserId = me.id;
 			} catch (error) {
 				if (isUnauthorized(error)) return;
+				if (!cancelled) setErrorMessage('Impossible de charger le profil.');
+				return;
 			}
-			if (cancelled) return;
+			if (cancelled || !currentUserId) return;
 			await refreshConversations();
-			if (!cancelled) socket.start();
+			if (cancelled) return;
+			socket = new ChatSocket({
+				onFrame: (frame) => handleFrame(frame),
+				onStatus: (status) => {
+					if (status !== 'open') lastReadSentRef.current = {};
+					if (!cancelled) setSocketStatus(status);
+				},
+				onUnauthorized: () => !cancelled && handleUnauthorized(),
+			}, currentUserId);
+			socketRef.current = socket;
+			socket.start();
 		})();
 
 		return () => {
 			cancelled = true;
-			socket.stop();
-			socketRef.current = null;
+			socket?.stop();
+			if (socketRef.current === socket) socketRef.current = null;
 		};
 		// Une seule connexion pour toute la durée de la page.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -740,9 +782,28 @@ export function Chat() {
 		const content = draft.trim();
 		if (!content || !active || isSending) return;
 		setErrorMessage('');
+		const clientMessageId = crypto.randomUUID();
+		const now = new Date().toISOString();
+		const pendingMessage: Message = {
+			id: `pending:${clientMessageId}`,
+			conversation_id: active.id,
+			sender_id: userRef.current?.id ?? null,
+			content,
+			client_message_id: clientMessageId,
+			created_at: now,
+			updated_at: now,
+		};
+		pendingScrollRef.current = { kind: 'bottom' };
+		stickToBottomRef.current = true;
+		setPendingMessages((pending) => [...pending, pendingMessage]);
 
 		// Voie normale : WebSocket. Le message revient par message:new.
-		if (socketRef.current?.send({ type: 'message:send', conversation_id: active.id, content })) {
+		if (socketRef.current?.send({
+			type: 'message:send',
+			conversation_id: active.id,
+			content,
+			client_message_id: clientMessageId,
+		})) {
 			setDraft('');
 			stickToBottomRef.current = true;
 			return;
@@ -751,7 +812,7 @@ export function Chat() {
 		// WebSocket coupé : envoi par l'API REST.
 		setIsSending(true);
 		try {
-			const message = await sendMessageRest(active.id, content);
+			const message = await sendMessageRest(active.id, content, clientMessageId);
 			setDraft('');
 			handleIncomingMessage(message);
 		} catch (error) {
@@ -761,6 +822,9 @@ export function Chat() {
 					? `Message non envoyé : ${error.message}`
 					: 'Message non envoyé : serveur injoignable.',
 			);
+			setPendingMessages((pending) =>
+				pending.filter((item) => item.client_message_id !== clientMessageId),
+			);
 		} finally {
 			setIsSending(false);
 		}
@@ -769,19 +833,16 @@ export function Chat() {
 	// --- Rendu --------------------------------------------------------------
 
 	const myId = user?.id;
-	const messages = activeThread?.messages ?? [];
+	const pendingForActive = pendingMessages.filter((message) => message.conversation_id === activeId);
+	const messages = mergeMessages(activeThread?.messages ?? [], pendingForActive);
+	const pendingMessageIds = new Set(pendingForActive.map((message) => message.id));
 
-	// « Vu » sous mon dernier message si un autre participant l'a lu.
-	let seenMessageId: string | null = null;
-	if (settings.showSeen && activeId && myId) {
-		let lastMineIndex = -1;
-		messages.forEach((m, index) => {
-			if (m.sender_id === myId) lastMineIndex = index;
-		});
-		const markers = Object.values(readMarkers[activeId] ?? {});
-		const lastReadIndex = Math.max(-1, ...markers.map((id) => messages.findIndex((m) => m.id === id)));
-		if (lastMineIndex >= 0 && lastReadIndex >= lastMineIndex) seenMessageId = messages[lastMineIndex].id;
-	}
+	const lastMineMessage = [...messages].reverse().find((message) => message.sender_id === myId);
+	const lastMineStatus = lastMineMessage
+		? resolveMessageStatus(lastMineMessage, myId, activeId ? receiptMarkers[activeId] : undefined)
+		: null;
+	const visibleLastMineStatus =
+		lastMineStatus === 'READ' && !settings.showSeen ? 'DELIVERED' : lastMineStatus;
 
 	return (
 		<div class="chat">
@@ -910,13 +971,37 @@ export function Chat() {
 						)}
 						{messages.map((m) => {
 							const isMine = m.sender_id === myId;
+							const isPending = pendingMessageIds.has(m.id);
 							return (
-								<li key={m.id} class={isMine ? 'chat-message is-mine' : 'chat-message'}>
+								<li
+									key={m.id}
+									class={`chat-message${isMine ? ' is-mine' : ''}${isPending ? ' is-pending' : ''}`}
+								>
 									{active?.kind === 'group' && <span class="chat-message-author">{senderLabel(m, active)}</span>}
 									<p>{m.content}</p>
 									<span class="chat-message-time">
 										<time dateTime={m.created_at}>{formatTime(m.created_at)}</time>
-										{m.id === seenMessageId && ' · Vu'}
+										{isPending && (
+											<svg
+												class="chat-message-pending-icon"
+												viewBox="0 0 16 16"
+												role="img"
+												aria-label="En attente d'envoi"
+											>
+												<circle cx="8" cy="8" r="6" />
+												<path d="M8 4.5v3.8l2.4 1.4" />
+											</svg>
+										)}
+										{!isPending && isMine && m.id === lastMineMessage?.id && visibleLastMineStatus && (
+											<span class="chat-message-state" aria-label={`État du message : ${visibleLastMineStatus}`}>
+												{' · '}
+												{visibleLastMineStatus === 'READ'
+													? 'Lu'
+													: visibleLastMineStatus === 'DELIVERED'
+														? 'Distribué'
+														: 'Envoyé'}
+											</span>
+										)}
 									</span>
 								</li>
 							);

@@ -5,7 +5,10 @@ use uuid::Uuid;
 use crate::{auth::identity::AuthIdentity, error::AppError, state::AppState};
 
 use super::{
-    events::{MessageCreatedEvent, MessageReceiptEvent, MessagingEvent, ReceiptKind},
+    events::{
+        MessageCreatedEvent, MessageReceiptEvent, MessagingEvent, ParticipantReceiptMarkers,
+        ReceiptKind, TypingUpdatedEvent,
+    },
     handlers::{MESSAGE_CONTENT_MAX, db_error, ensure_participant, validate_identity},
     repository,
 };
@@ -24,6 +27,7 @@ pub(crate) async fn send_message(
     identity: AuthIdentity,
     conversation_id: Uuid,
     content: &str,
+    client_message_id: Option<Uuid>,
 ) -> Result<MessageCreatedEvent, AppError> {
     validate_identity(state, identity).await?;
     let content = content.trim();
@@ -33,16 +37,25 @@ pub(crate) async fn send_message(
         )));
     }
 
-    let (message, recipient_ids) =
-        repository::persist_message(state, identity.user_id, conversation_id, content).await?;
+    let (message, recipient_ids, created) = repository::persist_message(
+        state,
+        identity.user_id,
+        conversation_id,
+        content,
+        client_message_id,
+    )
+    .await?;
     let event = MessageCreatedEvent {
         conversation_id,
         message,
+        created,
         recipient_ids,
     };
-    let _has_active_subscribers = state
-        .messaging_events
-        .publish(MessagingEvent::MessageCreated(event.clone()));
+    if created {
+        let _has_active_subscribers = state
+            .messaging_events
+            .publish(MessagingEvent::MessageCreated(event.clone()));
+    }
     Ok(event)
 }
 
@@ -74,6 +87,47 @@ pub(crate) async fn record_receipt(
     Ok(event)
 }
 
+/// Publish an ephemeral typing state to the other authorized room members.
+///
+/// The caller's current token version and conversation membership are checked
+/// for every update. Typing state is not persisted.
+pub(crate) async fn publish_typing(
+    state: &AppState,
+    identity: AuthIdentity,
+    conversation_id: Uuid,
+    is_typing: bool,
+) -> Result<(), AppError> {
+    validate_identity(state, identity).await?;
+    let client = state
+        .pool
+        .get()
+        .await
+        .map_err(|error| db_error(error, "checking out a database connection"))?;
+    let rows = client
+        .query(
+            "SELECT user_id FROM conversation_participants \
+             WHERE conversation_id = $1 ORDER BY user_id",
+            &[&conversation_id],
+        )
+        .await
+        .map_err(|error| db_error(error, "checking conversation membership for typing"))?;
+    let mut recipient_ids: Vec<Uuid> = rows.iter().map(|row| row.get("user_id")).collect();
+    if !recipient_ids.contains(&identity.user_id) {
+        return Err(AppError::Forbidden);
+    }
+    recipient_ids.retain(|user_id| *user_id != identity.user_id);
+
+    let _has_active_subscribers = state
+        .messaging_events
+        .publish(MessagingEvent::TypingUpdated(TypingUpdatedEvent {
+            conversation_id,
+            user_id: identity.user_id,
+            recipient_ids,
+            is_typing,
+        }));
+    Ok(())
+}
+
 /// Load all conversation rooms the authenticated user may join.
 ///
 /// WebSocket reconnects use this result to restore authorized subscriptions.
@@ -100,6 +154,15 @@ pub(crate) async fn list_user_conversation_ids(
         .await
         .map_err(|error| db_error(error, "loading the user's conversation rooms"))?;
     Ok(rows.iter().map(|row| row.get("conversation_id")).collect())
+}
+
+/// Load the durable delivery and read markers for the user's conversation rooms.
+pub(crate) async fn list_receipt_markers(
+    state: &AppState,
+    identity: AuthIdentity,
+) -> Result<Vec<ParticipantReceiptMarkers>, AppError> {
+    validate_identity(state, identity).await?;
+    repository::list_receipt_markers(state, identity.user_id).await
 }
 
 /// List users who share at least one conversation with the given account.

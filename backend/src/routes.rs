@@ -23,6 +23,7 @@ use crate::state::AppState;
     ),
     paths(
         health,
+        redis_health,
         crate::auth::handlers::register,
         crate::auth::handlers::login,
         crate::auth::handlers::refresh,
@@ -42,6 +43,8 @@ use crate::state::AppState;
         crate::messaging::handlers::delete_group,
         crate::messaging::handlers::leave_group,
         crate::messaging::handlers::change_participant_role,
+        crate::calls::handlers::list_conversation_calls,
+        crate::calls::handlers::get_ice_servers,
         crate::websocket::create_ws_ticket
     ),
     components(
@@ -64,6 +67,13 @@ use crate::state::AppState;
             crate::messaging::handlers::MemberRole,
             crate::messaging::handlers::MessagesPage,
             crate::messaging::handlers::MessagesSincePage,
+            crate::calls::model::CallResponse,
+            crate::calls::model::CallType,
+            crate::calls::model::CallStatus,
+            crate::calls::model::EndReason,
+            crate::calls::handlers::CallsPage,
+            crate::calls::turn::IceServer,
+            crate::calls::turn::IceServersResponse,
             crate::websocket::WsTicketResponse
         )
     ),
@@ -153,6 +163,14 @@ pub fn build_router(state: AppState) -> Router {
             post(crate::messaging::handlers::leave_group),
         )
         .route(
+            "/conversations/{conversation_id}/calls",
+            get(crate::calls::handlers::list_conversation_calls),
+        )
+        .route(
+            "/calls/{call_id}/ice-servers",
+            get(crate::calls::handlers::get_ice_servers),
+        )
+        .route(
             "/conversations/{conversation_id}",
             get(crate::messaging::handlers::get_conversation)
                 .patch(crate::messaging::handlers::rename_group)
@@ -161,6 +179,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/health/redis", get(redis_health))
         .route("/ws", get(crate::websocket::websocket_upgrade))
         .merge(limited_auth_routes)
         .merge(current_user_route)
@@ -203,9 +222,27 @@ async fn health(State(state): State<AppState>) -> StatusCode {
     StatusCode::OK
 }
 
+/// Report whether the optional Redis connection is currently available.
+#[utoipa::path(
+    get,
+    path = "/health/redis",
+    tag = "System",
+    responses(
+        (status = 200, description = "Redis is connected"),
+        (status = 503, description = "Redis is disabled, connecting, or unavailable")
+    )
+)]
+async fn redis_health(State(state): State<AppState>) -> StatusCode {
+    if state.redis.is_available() {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::build_router;
+    use super::{ApiDoc, build_router};
     use crate::{config::Config, state::AppState};
     use axum::{
         Router,
@@ -217,6 +254,7 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use tower::ServiceExt;
+    use utoipa::OpenApi;
 
     /// Build the router with a lazy, deliberately unreachable database pool.
     fn test_router() -> Router {
@@ -295,5 +333,55 @@ mod tests {
                 .expect("router response");
             assert_eq!(logout.status(), StatusCode::NO_CONTENT);
         }
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn redis_health_is_unavailable_when_redis_is_not_configured() {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/health/redis")
+                    .body(Body::empty())
+                    .expect("build Redis health request"),
+            )
+            .await
+            .expect("Redis health response");
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[rstest]
+    fn redis_health_route_is_documented_in_openapi() {
+        let openapi = ApiDoc::openapi();
+
+        assert!(openapi.paths.paths.contains_key("/health/redis"));
+    }
+
+    #[rstest]
+    #[case("/conversations/{conversation_id}/calls")]
+    #[case("/calls/{call_id}/ice-servers")]
+    fn call_routes_are_documented_in_openapi(#[case] path: &str) {
+        let openapi = ApiDoc::openapi();
+
+        assert!(openapi.paths.paths.contains_key(path));
+    }
+
+    #[rstest]
+    #[case("/conversations/00000000-0000-0000-0000-000000000001/calls")]
+    #[case("/calls/00000000-0000-0000-0000-000000000001/ice-servers")]
+    #[tokio::test]
+    async fn call_routes_require_an_access_token(#[case] uri: &str) {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .body(Body::empty())
+                    .expect("build call request"),
+            )
+            .await
+            .expect("call route response");
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }

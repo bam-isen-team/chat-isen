@@ -34,6 +34,7 @@ locals {
     "compute.googleapis.com",
     "logging.googleapis.com",
     "monitoring.googleapis.com",
+    "redis.googleapis.com",
     "secretmanager.googleapis.com",
     "serviceusage.googleapis.com",
     "servicenetworking.googleapis.com",

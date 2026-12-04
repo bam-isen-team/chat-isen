@@ -2,12 +2,13 @@
 # Deploy one backend image on the current Compute Engine VM without rebooting it.
 set -euo pipefail
 
-IMAGE="${1:?usage: backend-deploy.sh IMAGE PROJECT_ID DATABASE_SECRET JWT_SECRET CORS_SECRET PORT}"
+IMAGE="${1:?usage: backend-deploy.sh IMAGE PROJECT_ID DATABASE_SECRET JWT_SECRET CORS_SECRET REDIS_SECRET PORT}"
 PROJECT_ID="${2:?missing GCP project ID}"
 DATABASE_SECRET="${3:?missing database secret name}"
 JWT_SECRET="${4:?missing JWT secret name}"
 CORS_SECRET="${5:?missing CORS secret name}"
-PORT="${6:?missing backend port}"
+REDIS_SECRET="${6:?missing Redis URL secret name}"
+PORT="${7:?missing backend port}"
 REGISTRY_HOST="${IMAGE%%/*}"
 
 if [[ ! "$PORT" =~ ^[0-9]+$ ]]; then
@@ -54,15 +55,34 @@ read_secret() {
 DATABASE_URL="$(read_secret "$DATABASE_SECRET")"
 JWT_SECRET_VALUE="$(read_secret "$JWT_SECRET")"
 CORS_ALLOWED_ORIGINS_VALUE="$(read_secret "$CORS_SECRET")"
+REDIS_URL_VALUE="$(read_secret "$REDIS_SECRET")"
 
-if [[ -z "$DATABASE_URL" || -z "$JWT_SECRET_VALUE" || -z "$CORS_ALLOWED_ORIGINS_VALUE" ]]; then
+if [[ -z "$DATABASE_URL" || -z "$JWT_SECRET_VALUE" || -z "$CORS_ALLOWED_ORIGINS_VALUE" || -z "$REDIS_URL_VALUE" ]]; then
   echo "One or more secrets resolved to an empty value" >&2
   exit 1
 fi
 
-printf 'DATABASE_URL=%s\nJWT_SECRET=%s\nCORS_ALLOWED_ORIGINS=%s\n' \
-  "$DATABASE_URL" "$JWT_SECRET_VALUE" "$CORS_ALLOWED_ORIGINS_VALUE" > "$SECRETS_FILE"
-unset ACCESS_TOKEN DATABASE_URL JWT_SECRET_VALUE CORS_ALLOWED_ORIGINS_VALUE
+printf 'DATABASE_URL=%s\nJWT_SECRET=%s\nCORS_ALLOWED_ORIGINS=%s\nREDIS_URL=%s\n' \
+  "$DATABASE_URL" "$JWT_SECRET_VALUE" "$CORS_ALLOWED_ORIGINS_VALUE" "$REDIS_URL_VALUE" > "$SECRETS_FILE"
+
+# TURN settings are published by Terraform as VM metadata; keep them across
+# deployments. The shared secret itself is read from Secret Manager here.
+metadata_attribute() {
+  curl --fail --silent -H 'Metadata-Flavor: Google' \
+    "http://metadata.google.internal/computeMetadata/v1/instance/attributes/$1" 2>/dev/null || true
+}
+TURN_SECRET_NAME="$(metadata_attribute turn-secret-name)"
+if [[ -n "$TURN_SECRET_NAME" ]]; then
+  TURN_SHARED_SECRET_VALUE="$(read_secret "$TURN_SECRET_NAME")"
+  if [[ -z "$TURN_SHARED_SECRET_VALUE" ]]; then
+    echo "The TURN shared secret resolved to an empty value" >&2
+    exit 1
+  fi
+  printf 'TURN_SHARED_SECRET=%s\nSTUN_URLS=%s\nTURN_URLS=%s\n' \
+    "$TURN_SHARED_SECRET_VALUE" "$(metadata_attribute stun-urls)" "$(metadata_attribute turn-urls)" >> "$SECRETS_FILE"
+  unset TURN_SHARED_SECRET_VALUE
+fi
+unset ACCESS_TOKEN DATABASE_URL JWT_SECRET_VALUE CORS_ALLOWED_ORIGINS_VALUE REDIS_URL_VALUE
 
 # Keep the COS host firewall rule used by the backend listener.
 iptables -C INPUT -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null \

@@ -254,7 +254,7 @@ fn auth_response(
         (status = 201, description = "Account created", body = AuthResponse,
             headers(("Set-Cookie" = String, description = "HttpOnly refresh token cookie"))),
         (status = 400, description = "Invalid registration fields", body = ErrorResponse),
-        (status = 409, description = "Username or email already taken", body = ErrorResponse),
+        (status = 409, description = "Account cannot be created with these details (username or email unavailable)", body = ErrorResponse),
         (status = 429, description = "Too many requests",
             body = ErrorResponse,
             headers(("Retry-After" = String, description = "Seconds until another attempt is allowed"))),

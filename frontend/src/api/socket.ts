@@ -10,7 +10,48 @@
 import { type Conversation, createWsTicket, type Message, UnauthorizedError, websocketUrl } from './client';
 import type { ParticipantReceiptMarkers } from './receiptStatus';
 
+/**
+ * Trames d'appel audio/vidéo 1-à-1 du backend (doc/backend/websocket-events.md,
+ * section « Audio/video calls »). Traduites en événements par src/calls/wsSignaling.ts.
+ */
+export type BackendCallType = 'audio' | 'video';
+export type BackendCallStatus = 'ringing' | 'active' | 'declined' | 'missed' | 'ended';
+export type BackendEndReason = 'hangup' | 'declined' | 'timeout' | 'disconnected' | 'failed';
+
+/** Métadonnées d'un appel, telles que renvoyées par le backend (jamais de SDP ni d'ICE). */
+export interface CallRecord {
+	id: string;
+	conversation_id: string | null;
+	caller_id: string | null;
+	callee_id: string | null;
+	call_type: BackendCallType;
+	status: BackendCallStatus;
+	started_at: string;
+	answered_at: string | null;
+	ended_at: string | null;
+	end_reason: BackendEndReason | null;
+}
+
+export type CallLifecycleFrame = {
+	type: 'call:ringing' | 'call:invite' | 'call:accept' | 'call:reject' | 'call:missed' | 'call:hangup';
+	call: CallRecord;
+};
+
+export type WebRtcFrame =
+	| { type: 'webrtc:offer' | 'webrtc:answer'; call_id: string; from_user_id: string; sdp: string }
+	| {
+		type: 'webrtc:ice-candidate';
+		call_id: string;
+		from_user_id: string;
+		candidate: string;
+		sdp_mid: string | null;
+		sdp_mline_index: number | null;
+	};
+
+export type CallFrame = CallLifecycleFrame | WebRtcFrame;
+
 export type ServerFrame =
+	| CallFrame
 	| { type: 'connection:ready' }
 	| {
 		type: 'conversations:subscribed';
@@ -44,13 +85,26 @@ export type ServerFrame =
 	| { type: 'conversation:updated'; conversation: Conversation }
 	// Retrait, départ ou suppression du groupe : la conversation disparaît.
 	| { type: 'conversation:removed'; conversation_id: string }
-	| { type: 'error'; code: string };
+	// call_id : présent quand l'erreur concerne une commande d'appel sur un appel existant.
+	| { type: 'error'; code: string; call_id?: string };
 
 export type ClientFrame =
 	| { type: 'message:send'; conversation_id: string; content: string; client_message_id?: string }
 	| { type: 'conversation:subscribe'; conversation_id: string }
 	| { type: 'message:delivered'; conversation_id: string; message_id: string }
-	| { type: 'message:read'; conversation_id: string; message_id: string };
+	| { type: 'message:read'; conversation_id: string; message_id: string }
+	| { type: 'call:invite'; conversation_id: string; target_user_id: string; call_type: BackendCallType }
+	| { type: 'call:accept'; call_id: string }
+	| { type: 'call:reject'; call_id: string }
+	| { type: 'call:hangup'; call_id: string; reason?: 'hangup' | 'failed' }
+	| { type: 'webrtc:offer' | 'webrtc:answer'; call_id: string; sdp: string }
+	| {
+		type: 'webrtc:ice-candidate';
+		call_id: string;
+		candidate: string;
+		sdp_mid?: string | null;
+		sdp_mline_index?: number | null;
+	};
 
 export type SocketStatus = 'connecting' | 'reconnecting' | 'open' | 'closed';
 

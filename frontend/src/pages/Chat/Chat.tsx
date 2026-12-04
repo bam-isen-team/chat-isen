@@ -1,5 +1,5 @@
 import type { TargetedSubmitEvent } from 'preact';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import './Chat.css';
 import { Header } from '../../components/Header';
@@ -29,6 +29,16 @@ import {
 	type User,
 } from '../../api/client';
 import { ChatSocket, type ServerFrame, type SocketStatus } from '../../api/socket';
+import {
+	CallButtons,
+	CallLayer,
+	callsMode,
+	createFakeSignaling,
+	createWsSignaling,
+	isCallFrame,
+	loadIceServers,
+	useCall,
+} from '../../calls';
 import {
 	advanceReceiptMarker,
 	mergeReceiptSnapshots,
@@ -170,6 +180,14 @@ export function Chat() {
 	const activeConversationRef = useRef<HTMLButtonElement>(null);
 	const messagesRef = useRef<HTMLUListElement>(null);
 	const socketRef = useRef<ChatSocket | null>(null);
+	// Signalisation des appels : trames call:* du WebSocket, ou faux serveur local en développement.
+	const callTransport = useMemo(
+		() =>
+			callsMode === 'fake'
+				? { signaling: createFakeSignaling(), handleFrame: undefined, handleError: undefined }
+				: createWsSignaling((frame) => socketRef.current?.send(frame) ?? false),
+		[],
+	);
 
 	// Copies à jour de l'état, lues par les callbacks du WebSocket.
 	const userRef = useRef<User | null>(null);
@@ -197,6 +215,45 @@ export function Chat() {
 
 	const active = conversations.find((c) => c.id === activeId) ?? null;
 	const activeThread = activeId ? threads[activeId] : undefined;
+
+	// --- Appels audio / vidéo ---------------------------------------------------
+
+	const participantLabel = (userId: string): string => {
+		for (const c of conversationsRef.current) {
+			const p = c.participants?.find((x) => x.user_id === userId);
+			if (p) return participantName(p);
+		}
+		return 'Participant';
+	};
+	const titleOfConversation = (id: string): string => {
+		const c = conversationsRef.current.find((x) => x.id === id);
+		return c ? conversationTitle(c, userRef.current?.id) : 'Appel';
+	};
+	const call = useCall({
+		signaling: callTransport.signaling,
+		loadIceServers,
+		socketOpen: callsMode === 'fake' || socketStatus === 'open',
+		// Le backend fait expirer la sonnerie à 30 s (call:missed) ; filet local un peu plus long.
+		ringTimeoutMs: callsMode === 'fake' ? 30_000 : 35_000,
+		nameOf: participantLabel,
+		onIncoming: (info) => {
+			// Onglet en arrière-plan : notification du navigateur (si activée dans les réglages).
+			if (settingsRef.current.notifications && isInBackground()) {
+				showMessageNotification({
+					title: 'Appel entrant',
+					body: `${participantLabel(info.callerId)} vous appelle (${info.callType === 'video' ? 'vidéo' : 'audio'}).`,
+					tag: `call-${info.callId}`,
+					onClick: () => openConversationRef.current(info.conversationId),
+				});
+			}
+		},
+	});
+	const callBusy = call.state.phase !== 'idle';
+	// Appels 1-à-1 seulement (règle du backend) : conversation privée à deux membres.
+	const callTarget =
+		active?.kind === 'private' && active.participants?.length === 2
+			? active.participants.find((p) => p.user_id !== user?.id)?.user_id
+			: undefined;
 
 	// --- Session ------------------------------------------------------------
 
@@ -457,6 +514,10 @@ export function Chat() {
 
 	const handleFrame = useCallback(
 		(frame: ServerFrame) => {
+			if (isCallFrame(frame)) {
+				callTransport.handleFrame?.(frame);
+				return;
+			}
 			switch (frame.type) {
 				case 'conversations:subscribed':
 					// Connexion (ou reconnexion) établie : on rattrape ce qui a pu être manqué.
@@ -515,6 +576,8 @@ export function Chat() {
 					setPresence((current) => ({ ...current, [frame.user_id]: frame.status }));
 					break;
 				case 'error':
+					// Erreurs des commandes d'appel : gérées par l'appel, pas affichées dans le chat.
+					if (callTransport.handleError?.(frame)) break;
 					if (frame.code === 'resync_required') {
 						for (const id of Object.keys(threadsRef.current)) void catchUp(id);
 					} else if (frame.code !== 'unauthorized') {
@@ -525,7 +588,7 @@ export function Chat() {
 					break;
 			}
 		},
-		[catchUp, dropConversation, handleIncomingMessage, refreshConversations, upsertConversation],
+		[callTransport, catchUp, dropConversation, handleIncomingMessage, refreshConversations, upsertConversation],
 	);
 
 	// --- Démarrage : session, profil, conversations, WebSocket --------------
@@ -904,6 +967,14 @@ export function Chat() {
 						{active && <KindBadge kind={active.kind} />}
 						<span class="chat-title-text">{active ? conversationTitle(active, myId) : 'ChatISEN'}</span>
 					</h2>
+					<CallButtons
+						disabled={!active || !callTarget || callBusy}
+						disabledReason={
+							active && !callTarget ? 'Les appels ne sont possibles que dans une conversation privée à deux.' : undefined
+						}
+						onAudio={() => active && callTarget && void call.start(active.id, callTarget, 'voice')}
+						onVideo={() => active && callTarget && void call.start(active.id, callTarget, 'video')}
+					/>
 					<button
 						type="button"
 						class="chat-members-toggle"
@@ -1021,6 +1092,13 @@ export function Chat() {
 					closeButtonRef={membersCloseRef}
 				/>
 			</div>
+
+			<CallLayer
+				call={call}
+				nameOf={participantLabel}
+				titleOf={titleOfConversation}
+				isGroup={(id) => conversationsRef.current.find((c) => c.id === id)?.kind === 'group'}
+			/>
 		</div>
 	);
 }

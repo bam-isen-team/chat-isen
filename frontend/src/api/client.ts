@@ -179,6 +179,13 @@ export function getMe(signal?: AbortSignal) {
 	return apiFetch<User>('/auth/me', { signal });
 }
 
+export function updateProfile(displayName: string) {
+	return apiFetch<User>('/auth/me', {
+		method: 'PATCH',
+		body: JSON.stringify({ display_name: displayName }),
+	});
+}
+
 export async function logout() {
 	try {
 		// Révoque la famille de refresh tokens et efface le cookie côté backend.
@@ -250,6 +257,14 @@ export function deleteGroup(conversationId: string) {
 /** Quitte un groupe (tout membre ; le dernier admin doit d'abord en nommer un autre). */
 export function leaveGroup(conversationId: string) {
 	return apiFetch<void>(`/conversations/${conversationId}/leave`, { method: 'POST' });
+}
+
+/** Adds an existing user to a group. Admin of the group. */
+export function addParticipant(conversationId: string, userId: string) {
+	return apiFetch<void>(`/conversations/${conversationId}/participants`, {
+		method: 'POST',
+		body: JSON.stringify({ user_id: userId }),
+	});
 }
 
 /** Retire un membre d'un groupe. Admin du groupe. */

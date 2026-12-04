@@ -195,6 +195,58 @@ async fn user_search_returns_public_matches_and_excludes_self() {
 
 #[tokio::test]
 #[ignore = "requires a dedicated TEST_DATABASE_URL and applied migrations"]
+/// Profile updates are authenticated, validated, and returned with public account fields.
+async fn authenticated_user_can_update_their_display_name() {
+    let (app, pool) = test_app();
+    let (user_id, token, username) = create_user(&pool, "Before Update").await;
+
+    let invalid = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            "/auth/me",
+            &token,
+            json!({"display_name": "   "}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+    let updated = app
+        .clone()
+        .oneshot(request(
+            "PATCH",
+            "/auth/me",
+            &token,
+            json!({"display_name": "  Updated Name  "}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    let profile = response_json(updated).await;
+    assert_eq!(profile["display_name"], "Updated Name");
+    assert_eq!(profile["username"], username);
+    assert_eq!(profile["email"], format!("{username}@example.test"));
+
+    let current = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/auth/me")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(current.status(), StatusCode::OK);
+    assert_eq!(response_json(current).await["display_name"], "Updated Name");
+
+    cleanup(&pool, &[user_id]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated TEST_DATABASE_URL and applied migrations"]
 /// Conversation creation and listing include all public participant profiles.
 async fn conversations_include_correct_participants() {
     let (app, pool) = test_app();

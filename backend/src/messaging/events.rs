@@ -28,6 +28,8 @@ pub(crate) struct MessageCreatedEvent {
     pub(crate) conversation_id: Uuid,
     /// Message representation sent to authorized WebSocket clients.
     pub(crate) message: MessageResponse,
+    /// Whether this request inserted a new row instead of retrying an existing send.
+    pub(crate) created: bool,
     /// Conversation members present when the message was committed.
     pub(crate) recipient_ids: Vec<Uuid>,
 }
@@ -49,6 +51,8 @@ pub(crate) struct MessageReceiptEvent {
     pub(crate) conversation_id: Uuid,
     /// Message the participant has now delivered or read through.
     pub(crate) message_id: Uuid,
+    /// Creation time of the message marker, used to reject stale client updates.
+    pub(crate) message_created_at: String,
     /// Participant who acknowledged the message.
     pub(crate) user_id: Uuid,
     /// Receipt state recorded by the participant.
@@ -57,6 +61,28 @@ pub(crate) struct MessageReceiptEvent {
     pub(crate) received_at: String,
     /// Conversation members present when the receipt was committed.
     pub(crate) recipient_ids: Vec<Uuid>,
+}
+
+/// One participant's durable delivery and read position in a conversation.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ParticipantReceiptMarkers {
+    /// Conversation containing these markers.
+    pub(crate) conversation_id: Uuid,
+    /// Participant whose markers are represented.
+    pub(crate) user_id: Uuid,
+    /// Highest message acknowledged as delivered.
+    pub(crate) delivered: Option<ReceiptMarker>,
+    /// Highest message acknowledged as read.
+    pub(crate) read: Option<ReceiptMarker>,
+}
+
+/// Message position used to synchronize durable receipt markers.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ReceiptMarker {
+    /// Message at the marker position.
+    pub(crate) message_id: Uuid,
+    /// Creation time for stable ordering against locally loaded messages.
+    pub(crate) message_created_at: String,
 }
 
 /// A conversation snapshot delivered to one participant after a metadata change.
@@ -344,6 +370,7 @@ mod tests {
         MessagingEvent::ReceiptUpdated(MessageReceiptEvent {
             conversation_id: Uuid::from_u128(1),
             message_id: Uuid::from_u128(2),
+            message_created_at: "2026-01-02T03:04:05Z".to_owned(),
             user_id: Uuid::from_u128(3),
             kind: ReceiptKind::Read,
             received_at: "2026-01-02T03:04:05Z".to_owned(),

@@ -16,6 +16,7 @@ interface Props {
 const STATUS_LABELS: Record<SocketStatus, string> = {
 	open: 'Connecté',
 	connecting: 'Connexion…',
+	reconnecting: 'Reconnexion…',
 	closed: 'Hors ligne',
 };
 

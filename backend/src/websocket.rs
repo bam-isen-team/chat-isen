@@ -33,7 +33,7 @@ use crate::{
     },
     error::{AppError, ErrorResponse},
     messaging::{
-        events::{MessagingEvent, PresenceUpdatedEvent, ReceiptKind},
+        events::{MessagingEvent, ParticipantReceiptMarkers, PresenceUpdatedEvent, ReceiptKind},
         handlers::MessageResponse,
         service,
     },
@@ -275,6 +275,8 @@ enum WsClientFrame {
         conversation_id: Uuid,
         /// Plain-text message content.
         content: String,
+        /// Stable client-generated ID used to deduplicate retried sends.
+        client_message_id: Option<Uuid>,
     },
     /// Join another conversation after checking current membership.
     #[serde(rename = "conversation:subscribe")]
@@ -347,11 +349,19 @@ enum WsServerFrame {
         /// Newly created message details.
         message: MessageResponse,
     },
+    /// Private acknowledgement of a retry that matched an existing message.
+    #[serde(rename = "message:sent")]
+    MessageSent {
+        /// Previously persisted message details.
+        message: MessageResponse,
+    },
     /// Conversation room subscriptions restored or extended for this socket.
     #[serde(rename = "conversations:subscribed")]
     ConversationsSubscribed {
         /// Conversation UUIDs the user is currently authorized to join.
         conversation_ids: Vec<Uuid>,
+        /// Durable receipt positions to restore client message states.
+        receipt_markers: Vec<ParticipantReceiptMarkers>,
     },
     /// Confirmation that a requested conversation room was joined.
     #[serde(rename = "conversation:subscribed")]
@@ -366,6 +376,8 @@ enum WsServerFrame {
         conversation_id: Uuid,
         /// Message through which delivery has completed.
         message_id: Uuid,
+        /// Creation time of the message marker.
+        message_created_at: String,
         /// Participant whose client received the message.
         user_id: Uuid,
         /// Database timestamp when the delivery marker advanced.
@@ -378,6 +390,8 @@ enum WsServerFrame {
         conversation_id: Uuid,
         /// Message through which reading has completed.
         message_id: Uuid,
+        /// Creation time of the message marker.
+        message_created_at: String,
         /// Participant who read the message.
         user_id: Uuid,
         /// Database timestamp when the read marker advanced.
@@ -594,6 +608,17 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
             return;
         }
     };
+    let receipt_markers = match service::list_receipt_markers(&state, identity).await {
+        Ok(markers) => markers,
+        Err(AppError::Internal) => {
+            close_internal_error(&mut socket).await;
+            return;
+        }
+        Err(_) => {
+            close_unauthorized(&mut socket).await;
+            return;
+        }
+    };
     let mut subscribed_conversations: HashSet<_> = conversation_ids.iter().copied().collect();
     let peer_ids = match service::list_shared_user_ids(&state, identity.user_id).await {
         Ok(peer_ids) => peer_ids,
@@ -623,7 +648,10 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
     }
     if send_server_frame(
         &mut socket,
-        &WsServerFrame::ConversationsSubscribed { conversation_ids },
+        &WsServerFrame::ConversationsSubscribed {
+            conversation_ids,
+            receipt_markers,
+        },
     )
     .await
     .is_err()
@@ -710,12 +738,14 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
                             ReceiptKind::Delivered => WsServerFrame::MessageDelivered {
                                 conversation_id: event.conversation_id,
                                 message_id: event.message_id,
+                                message_created_at: event.message_created_at,
                                 user_id: event.user_id,
                                 delivered_at: event.received_at,
                             },
                             ReceiptKind::Read => WsServerFrame::MessageRead {
                                 conversation_id: event.conversation_id,
                                 message_id: event.message_id,
+                                message_created_at: event.message_created_at,
                                 user_id: event.user_id,
                                 read_at: event.received_at,
                             },
@@ -967,10 +997,26 @@ async fn handle_messaging_frame(
         WsClientFrame::SendMessage {
             conversation_id,
             content,
-        } => {
-            if let Err(error) =
-                service::send_message(state, identity, conversation_id, &content).await
-            {
+            client_message_id,
+        } => match service::send_message(
+            state,
+            identity,
+            conversation_id,
+            &content,
+            client_message_id,
+        )
+        .await
+        {
+            Ok(event) => {
+                let _ = send_server_frame(
+                    socket,
+                    &WsServerFrame::MessageSent {
+                        message: event.message,
+                    },
+                )
+                .await;
+            }
+            Err(error) => {
                 let _ = send_server_frame(
                     socket,
                     &WsServerFrame::Error {
@@ -979,7 +1025,7 @@ async fn handle_messaging_frame(
                 )
                 .await;
             }
-        }
+        },
         WsClientFrame::Subscribe { conversation_id } => {
             match service::subscribe_to_conversation(state, identity, conversation_id).await {
                 Ok(()) => {

@@ -6,7 +6,8 @@ use crate::{auth::identity::AuthIdentity, error::AppError, state::AppState};
 
 use super::{
     events::{
-        MessageCreatedEvent, MessageReceiptEvent, MessagingEvent, ReceiptKind, TypingUpdatedEvent,
+        MessageCreatedEvent, MessageReceiptEvent, MessagingEvent, ParticipantReceiptMarkers,
+        ReceiptKind, TypingUpdatedEvent,
     },
     handlers::{MESSAGE_CONTENT_MAX, db_error, ensure_participant, validate_identity},
     repository,
@@ -26,6 +27,7 @@ pub(crate) async fn send_message(
     identity: AuthIdentity,
     conversation_id: Uuid,
     content: &str,
+    client_message_id: Option<Uuid>,
 ) -> Result<MessageCreatedEvent, AppError> {
     validate_identity(state, identity).await?;
     let content = content.trim();
@@ -35,16 +37,25 @@ pub(crate) async fn send_message(
         )));
     }
 
-    let (message, recipient_ids) =
-        repository::persist_message(state, identity.user_id, conversation_id, content).await?;
+    let (message, recipient_ids, created) = repository::persist_message(
+        state,
+        identity.user_id,
+        conversation_id,
+        content,
+        client_message_id,
+    )
+    .await?;
     let event = MessageCreatedEvent {
         conversation_id,
         message,
+        created,
         recipient_ids,
     };
-    let _has_active_subscribers = state
-        .messaging_events
-        .publish(MessagingEvent::MessageCreated(event.clone()));
+    if created {
+        let _has_active_subscribers = state
+            .messaging_events
+            .publish(MessagingEvent::MessageCreated(event.clone()));
+    }
     Ok(event)
 }
 
@@ -143,6 +154,15 @@ pub(crate) async fn list_user_conversation_ids(
         .await
         .map_err(|error| db_error(error, "loading the user's conversation rooms"))?;
     Ok(rows.iter().map(|row| row.get("conversation_id")).collect())
+}
+
+/// Load the durable delivery and read markers for the user's conversation rooms.
+pub(crate) async fn list_receipt_markers(
+    state: &AppState,
+    identity: AuthIdentity,
+) -> Result<Vec<ParticipantReceiptMarkers>, AppError> {
+    validate_identity(state, identity).await?;
+    repository::list_receipt_markers(state, identity.user_id).await
 }
 
 /// List users who share at least one conversation with the given account.

@@ -104,7 +104,7 @@ export function createFakeSignaling(): CallSignaling {
 	};
 
 	return {
-		async invite(conversationId, callType) {
+		async invite(conversationId, _targetUserId, callType) {
 			const callId = crypto.randomUUID();
 			calls.set(callId, { callerId: selfId, status: 'ringing', participants: new Set([selfId]) });
 			post({ op: 'invite', from: selfId, callId, conversationId, callType });

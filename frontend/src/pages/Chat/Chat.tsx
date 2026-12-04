@@ -183,7 +183,7 @@ export function Chat() {
 	const callTransport = useMemo(
 		() =>
 			callsMode === 'fake'
-				? { signaling: createFakeSignaling(), handleFrame: undefined }
+				? { signaling: createFakeSignaling(), handleFrame: undefined, handleError: undefined }
 				: createWsSignaling((frame) => socketRef.current?.send(frame) ?? false),
 		[],
 	);
@@ -232,10 +232,8 @@ export function Chat() {
 		signaling: callTransport.signaling,
 		loadIceServers,
 		socketOpen: callsMode === 'fake' || socketStatus === 'open',
-		conversationKind: (id) => {
-			const kind = conversationsRef.current.find((c) => c.id === id)?.kind;
-			return kind === 'group' ? 'group' : kind ? 'private' : undefined;
-		},
+		// Le backend fait expirer la sonnerie à 30 s (call:missed) ; filet local un peu plus long.
+		ringTimeoutMs: callsMode === 'fake' ? 30_000 : 35_000,
 		nameOf: participantLabel,
 		onIncoming: (info) => {
 			// Onglet en arrière-plan : notification du navigateur (si activée dans les réglages).
@@ -250,6 +248,11 @@ export function Chat() {
 		},
 	});
 	const callBusy = call.state.phase !== 'idle';
+	// Appels 1-à-1 seulement (règle du backend) : conversation privée à deux membres.
+	const callTarget =
+		active?.kind === 'private' && active.participants?.length === 2
+			? active.participants.find((p) => p.user_id !== user?.id)?.user_id
+			: undefined;
 
 	// --- Session ------------------------------------------------------------
 
@@ -549,6 +552,8 @@ export function Chat() {
 					setPresence((current) => ({ ...current, [frame.user_id]: frame.status }));
 					break;
 				case 'error':
+					// Erreurs des commandes d'appel : gérées par l'appel, pas affichées dans le chat.
+					if (callTransport.handleError?.(frame)) break;
 					if (frame.code === 'resync_required') {
 						for (const id of Object.keys(threadsRef.current)) void catchUp(id);
 					} else if (frame.code !== 'unauthorized') {
@@ -923,9 +928,12 @@ export function Chat() {
 						<span class="chat-title-text">{active ? conversationTitle(active, myId) : 'ChatISEN'}</span>
 					</h2>
 					<CallButtons
-						disabled={!active || callBusy}
-						onAudio={() => active && void call.start(active.id, 'voice')}
-						onVideo={() => active && void call.start(active.id, 'video')}
+						disabled={!active || !callTarget || callBusy}
+						disabledReason={
+							active && !callTarget ? 'Les appels ne sont possibles que dans une conversation privée à deux.' : undefined
+						}
+						onAudio={() => active && callTarget && void call.start(active.id, callTarget, 'voice')}
+						onVideo={() => active && callTarget && void call.start(active.id, callTarget, 'video')}
 					/>
 					<button
 						type="button"

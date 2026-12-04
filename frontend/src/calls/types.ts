@@ -4,18 +4,27 @@
  * Le reste du code d'appel ne connaît que l'interface CallSignaling : la façon
  * dont les messages de signalisation voyagent (faux serveur local, WebSocket du
  * backend) est un détail des fichiers fakeSignaling.ts et wsSignaling.ts.
+ *
+ * Les appels sont en 1-à-1 (conversation privée à deux membres), comme le
+ * backend les autorise. CallSession sait gérer plusieurs pairs, mais l'interface
+ * ne propose pas d'appel de groupe.
  */
 
 export type CallType = 'voice' | 'video';
 
-/** Pourquoi un appel s'est terminé (même vocabulaire que le contrat de signalisation). */
+/** Pourquoi un appel s'est terminé. */
 export type EndReason =
 	| 'hangup'
 	| 'rejected'
 	| 'timeout'
 	| 'busy'
 	| 'disconnected'
-	| 'failed';
+	| 'failed'
+	/** Un autre onglet du même compte a répondu ou refusé. */
+	| 'answered_elsewhere';
+
+/** Raison envoyée avec un raccrochage : `failed` si la connexion média n'a pas pu s'établir. */
+export type HangupReason = 'hangup' | 'failed';
 
 /** Contenu d'un message de signalisation WebRTC échangé entre deux participants. */
 export type SignalPayload =
@@ -42,11 +51,14 @@ export type SignalingEvent =
 	| { type: 'signal'; callId: string; fromUserId: string; payload: SignalPayload };
 
 export interface CallSignaling {
-	/** Lance un appel dans une conversation ; renvoie l'identifiant de l'appel. */
-	invite(conversationId: string, callType: CallType): Promise<string>;
+	/**
+	 * Fait sonner l'autre membre d'une conversation privée ; renvoie l'identifiant
+	 * de l'appel une fois l'invitation acceptée par le serveur (« ringing »).
+	 */
+	invite(conversationId: string, targetUserId: string, callType: CallType): Promise<string>;
 	accept(callId: string): void;
 	reject(callId: string): void;
-	hangup(callId: string): void;
+	hangup(callId: string, reason?: HangupReason): void;
 	/** Envoie un message offer / answer / ICE à un participant. */
 	signal(callId: string, toUserId: string, payload: SignalPayload): void;
 	subscribe(listener: (event: SignalingEvent) => void): () => void;

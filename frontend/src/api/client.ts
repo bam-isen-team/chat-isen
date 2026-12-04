@@ -296,12 +296,16 @@ export function websocketUrl(): string {
 	return base.toString();
 }
 
-/** Serveurs ICE (STUN/TURN) pour les appels ; identifiants TURN temporaires (route à confirmer côté backend). */
+/**
+ * Serveurs ICE (STUN/TURN) d'un appel en cours, avec des identifiants TURN
+ * temporaires (valables `ttl_seconds`). Réservé aux deux participants d'un appel
+ * qui sonne ou est actif : 403 sinon, 409 une fois l'appel terminé.
+ */
 export interface IceServersResponse {
-	ice_servers: { urls: string | string[]; username?: string; credential?: string }[];
-	ttl?: number;
+	ice_servers: { urls: string[]; username?: string; credential?: string }[];
+	ttl_seconds: number;
 }
 
-export function getIceServers() {
-	return apiFetch<IceServersResponse>('/calls/ice-servers');
+export function getIceServers(callId: string) {
+	return apiFetch<IceServersResponse>(`/calls/${encodeURIComponent(callId)}/ice-servers`);
 }

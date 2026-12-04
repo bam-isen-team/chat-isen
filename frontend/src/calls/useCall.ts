@@ -5,7 +5,10 @@
  *   idle → starting → outgoing → active → idle     (on appelle)
  *   idle → incoming → joining → active → idle      (on reçoit)
  *
- * Un seul appel à la fois : un appel entrant pendant un appel est refusé (« busy »).
+ * Appels 1-à-1 uniquement (conversation privée à deux), comme le backend.
+ * Un seul appel à la fois : un appel entrant pendant un appel est refusé.
+ * Le backend décide de la fin de la sonnerie (30 s, call:missed) ; le minuteur
+ * local n'est qu'un filet de sécurité si cet événement n'arrive pas.
  * Toute fin d'appel (raccroché, refus, délai dépassé, échec) passe par cleanup() :
  * connexions fermées, micro et caméra arrêtés, état remis à zéro.
  */
@@ -59,8 +62,6 @@ const IDLE: CallState = {
 	notice: '',
 };
 
-/** Sans réponse au bout de ce délai, l'appel sortant (ou entrant) est abandonné. */
-const RING_TIMEOUT_MS = 45_000;
 
 const END_NOTICES: Record<EndReason, string> = {
 	hangup: 'Appel terminé.',
@@ -69,18 +70,24 @@ const END_NOTICES: Record<EndReason, string> = {
 	busy: 'Votre correspondant est déjà en appel.',
 	disconnected: 'La connexion a été perdue : appel terminé.',
 	failed: "La connexion a échoué : l'appel n'a pas pu aboutir.",
+	answered_elsewhere: '',
 };
 
 export interface UseCallOptions {
 	signaling: CallSignaling;
-	loadIceServers: () => Promise<RTCIceServer[]>;
+	/** Serveurs STUN/TURN de l'appel (identifiants TURN temporaires, propres à l'appel). */
+	loadIceServers: (callId: string) => Promise<RTCIceServer[]>;
 	/** Vrai tant que le WebSocket du chat est connecté (sinon l'appel affiche « Reconnexion… »). */
 	socketOpen: boolean;
-	conversationKind: (conversationId: string) => 'private' | 'group' | undefined;
+	/** Durée maximale de sonnerie côté navigateur, sans réponse ni nouvelle du serveur. */
+	ringTimeoutMs: number;
 	nameOf: (userId: string) => string;
 	/** Appel entrant affiché : l'appelant peut notifier l'utilisateur (onglet en arrière-plan). */
 	onIncoming?: (info: IncomingCallInfo) => void;
 }
+
+/** L'appel s'est terminé pendant une étape asynchrone : rien à annuler, c'est déjà fait. */
+class CallEndedError extends Error {}
 
 export function useCall(options: UseCallOptions) {
 	const [state, setState] = useState<CallState>(IDLE);
@@ -89,6 +96,9 @@ export function useCall(options: UseCallOptions) {
 	const ringTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const optionsRef = useRef(options);
 	optionsRef.current = options;
+	/** Événements arrivés avant que la session WebRTC soit prête (serveurs ICE en chargement). */
+	const pendingEventsRef = useRef<SignalingEvent[]>([]);
+	const handleEventRef = useRef<((event: SignalingEvent) => void) | null>(null);
 
 	const set = useCallback((patch: Partial<CallState>) => {
 		stateRef.current = { ...stateRef.current, ...patch };
@@ -104,6 +114,7 @@ export function useCall(options: UseCallOptions) {
 	const cleanup = useCallback(
 		(patch: Partial<CallState> = {}) => {
 			clearRing();
+			pendingEventsRef.current = [];
 			const session = sessionRef.current;
 			sessionRef.current = null;
 			if (session) session.close();
@@ -127,7 +138,9 @@ export function useCall(options: UseCallOptions) {
 
 	const createSession = useCallback(
 		async (callId: string, localStream: MediaStream) => {
-			const iceServers = await optionsRef.current.loadIceServers();
+			const iceServers = await optionsRef.current.loadIceServers(callId);
+			// L'appel a pu se terminer pendant le chargement : on n'installe pas de session orpheline.
+			if (stateRef.current.callId !== callId) throw new CallEndedError();
 			const session = new CallSession({
 				localStream,
 				iceServers,
@@ -137,12 +150,13 @@ export function useCall(options: UseCallOptions) {
 				onPeerFailed: (userId) => {
 					sessionRef.current?.removePeer(userId);
 					if (sessionRef.current && sessionRef.current.getPeers().length === 0) {
-						optionsRef.current.signaling.hangup(callId);
+						optionsRef.current.signaling.hangup(callId, 'failed');
 						cleanup({ notice: END_NOTICES.failed });
 					}
 				},
 			});
 			sessionRef.current = session;
+			for (const event of pendingEventsRef.current.splice(0)) handleEventRef.current?.(event);
 			return session;
 		},
 		[cleanup, syncPeers],
@@ -152,13 +166,14 @@ export function useCall(options: UseCallOptions) {
 		clearRing();
 		ringTimerRef.current = setTimeout(() => {
 			if (stateRef.current.callId === callId) onTimeout();
-		}, RING_TIMEOUT_MS);
+		}, optionsRef.current.ringTimeoutMs);
 	};
 
 	// --- Actions de l'utilisateur ---------------------------------------------
 
+	/** Appelle l'autre membre (`targetUserId`) d'une conversation privée. */
 	const start = useCallback(
-		async (conversationId: string, callType: CallType) => {
+		async (conversationId: string, targetUserId: string, callType: CallType) => {
 			if (stateRef.current.phase !== 'idle') return;
 			set({ ...IDLE, phase: 'starting', conversationId, callType });
 			let stream: MediaStream;
@@ -170,24 +185,38 @@ export function useCall(options: UseCallOptions) {
 				});
 				return;
 			}
+			if ((stateRef.current as CallState).phase !== 'starting') {
+				stopStream(stream); // annulé pendant la demande d'autorisation
+				return;
+			}
 			set({ localStream: stream, micOn: true, camOn: callType === 'video' });
+			let callId: string;
 			try {
-				const callId = await optionsRef.current.signaling.invite(conversationId, callType);
-				if ((stateRef.current as CallState).phase !== 'starting') {
-					// Annulé pendant l'attente.
-					optionsRef.current.signaling.hangup(callId);
-					return;
-				}
-				await createSession(callId, stream);
-				set({ phase: 'outgoing', callId });
-				startRingTimeout(callId, () => {
-					optionsRef.current.signaling.hangup(callId);
-					cleanup({ notice: END_NOTICES.timeout });
-				});
+				callId = await optionsRef.current.signaling.invite(conversationId, targetUserId, callType);
 			} catch (error) {
-				cleanup({
-					error: error instanceof Error ? error.message : "L'appel n'a pas pu être lancé.",
-				});
+				if ((stateRef.current as CallState).phase === 'starting') {
+					cleanup({ error: error instanceof Error ? error.message : "L'appel n'a pas pu être lancé." });
+				}
+				return;
+			}
+			if ((stateRef.current as CallState).phase !== 'starting') {
+				// Annulé pendant l'attente de la réponse du serveur.
+				optionsRef.current.signaling.hangup(callId);
+				return;
+			}
+			// L'appel sonne déjà chez l'autre : on garde son identifiant tout de suite pour
+			// suivre ses événements (raccroché, manqué) pendant le chargement des serveurs ICE.
+			set({ phase: 'outgoing', callId });
+			startRingTimeout(callId, () => {
+				optionsRef.current.signaling.hangup(callId);
+				cleanup({ notice: END_NOTICES.timeout });
+			});
+			try {
+				await createSession(callId, stream);
+			} catch (error) {
+				if (error instanceof CallEndedError) return; // déjà nettoyé par l'événement de fin
+				optionsRef.current.signaling.hangup(callId, 'failed');
+				cleanup({ error: "L'appel n'a pas pu être lancé : serveurs de connexion indisponibles." });
 			}
 		},
 		[cleanup, createSession, set],
@@ -210,9 +239,10 @@ export function useCall(options: UseCallOptions) {
 		try {
 			await createSession(incoming.callId, stream);
 			optionsRef.current.signaling.accept(incoming.callId);
-		} catch {
+		} catch (error) {
+			if (error instanceof CallEndedError) return; // l'appel s'est terminé entre-temps
 			optionsRef.current.signaling.reject(incoming.callId);
-			cleanup({ error: "Impossible de rejoindre l'appel." });
+			cleanup({ error: "Impossible de rejoindre l'appel : il est peut-être déjà terminé." });
 		}
 	}, [cleanup, createSession, set]);
 
@@ -252,7 +282,7 @@ export function useCall(options: UseCallOptions) {
 
 	useEffect(() => {
 		const { signaling } = options;
-		return signaling.subscribe((event: SignalingEvent) => {
+		const handle = (event: SignalingEvent) => {
 			const current = stateRef.current;
 
 			if (event.type === 'incoming') {
@@ -268,7 +298,9 @@ export function useCall(options: UseCallOptions) {
 					callType: event.callType,
 					incoming: event,
 				});
-				startRingTimeout(event.callId, () => cleanup());
+				startRingTimeout(event.callId, () =>
+					cleanup({ notice: `Appel manqué de ${optionsRef.current.nameOf(event.callerId)}.` }),
+				);
 				optionsRef.current.onIncoming?.(event);
 				return;
 			}
@@ -278,7 +310,10 @@ export function useCall(options: UseCallOptions) {
 			switch (event.type) {
 				case 'joined': {
 					const session = sessionRef.current;
-					if (!session) break;
+					if (!session) {
+						pendingEventsRef.current.push(event);
+						break;
+					}
 					set({ phase: 'active' });
 					for (const userId of event.participants) void session.connect(userId, true);
 					syncPeers();
@@ -286,7 +321,10 @@ export function useCall(options: UseCallOptions) {
 				}
 				case 'participant-joined': {
 					const session = sessionRef.current;
-					if (!session) break;
+					if (!session) {
+						pendingEventsRef.current.push(event);
+						break;
+					}
 					clearRing();
 					set({ phase: 'active' });
 					// Le nouvel arrivant nous enverra son offre ; on prépare la connexion.
@@ -302,26 +340,30 @@ export function useCall(options: UseCallOptions) {
 					}
 					break;
 				}
-				case 'rejected': {
-					const name = optionsRef.current.nameOf(event.userId);
-					if (
-						current.phase === 'outgoing' &&
-						optionsRef.current.conversationKind(current.conversationId ?? '') !== 'group'
-					) {
-						cleanup({ notice: `${name} a refusé l'appel.` });
+				case 'rejected':
+					if (current.phase === 'incoming') cleanup(); // refusé depuis un autre onglet
+					else cleanup({ notice: `${optionsRef.current.nameOf(event.userId)} a refusé l'appel.` });
+					break;
+				case 'ended':
+					if (current.phase === 'incoming' && current.incoming) {
+						// Pas répondu ici : répondu ailleurs (silencieux), ou appel manqué.
+						cleanup(
+							event.reason === 'answered_elsewhere'
+								? {}
+								: { notice: `Appel manqué de ${optionsRef.current.nameOf(current.incoming.callerId)}.` },
+						);
 					} else {
-						set({ notice: `${name} a refusé l'appel.` });
+						cleanup({ notice: END_NOTICES[event.reason] });
 					}
 					break;
-				}
-				case 'ended':
-					cleanup({ notice: END_NOTICES[event.reason] });
-					break;
 				case 'signal':
-					void sessionRef.current?.handleSignal(event.fromUserId, event.payload);
+					if (sessionRef.current) void sessionRef.current.handleSignal(event.fromUserId, event.payload);
+					else pendingEventsRef.current.push(event);
 					break;
 			}
-		});
+		};
+		handleEventRef.current = handle;
+		return signaling.subscribe(handle);
 		// Le hook garde un seul abonnement tant que la signalisation ne change pas.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [options.signaling]);

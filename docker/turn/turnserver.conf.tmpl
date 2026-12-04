@@ -1,0 +1,17 @@
+# Local Docker Compose Coturn configuration. Keep secrets in the environment,
+# and keep this listener bound to loopback for development-only use.
+listening-ip=127.0.0.1
+relay-ip=127.0.0.1
+listening-port=3478
+min-port=@TURN_MIN_PORT@
+max-port=@TURN_MAX_PORT@
+fingerprint
+use-auth-secret
+static-auth-secret=@TURN_SHARED_SECRET@
+stale-nonce=600
+user-quota=12
+total-quota=1200
+no-cli
+no-multicast-peers
+no-rfc5780
+log-file=stdout

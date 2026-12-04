@@ -7,6 +7,7 @@ import { NewConversationForm } from './NewConversationForm';
 import { type GroupActions, MembersPanel, participantName, type PresenceMap } from './MembersPanel';
 import {
 	ApiError,
+	addParticipant,
 	changeParticipantRole,
 	clearAccessToken,
 	type Conversation,
@@ -158,7 +159,7 @@ export function Chat() {
 	const [draft, setDraft] = useState('');
 	const [pendingMessages, setPendingMessages] = useState<Message[]>([]);
 	const [isSending, setIsSending] = useState(false);
-	const [isCreating, setIsCreating] = useState(false);
+	const [creationMode, setCreationMode] = useState<'direct' | 'group' | null>(null);
 	// Sur mobile, une seule colonne est visible : la liste ou la conversation.
 	// Sur bureau, cette valeur n'a aucun effet (les deux colonnes restent affichées).
 	const [mobileView, setMobileView] = useState<'list' | 'conversation'>('list');
@@ -219,6 +220,29 @@ export function Chat() {
 
 	const updateThread = useCallback((id: string, update: (t: Thread) => Thread) => {
 		setThreads((all) => (all[id] ? { ...all, [id]: update(all[id]) } : all));
+	}, []);
+
+	const handleProfileUpdated = useCallback((updatedUser: User) => {
+		setUser(updatedUser);
+		userRef.current = updatedUser;
+		setConversations((list) =>
+			list.map((conversation) =>
+				conversation.participants
+					? {
+							...conversation,
+							participants: conversation.participants.map((participant) =>
+								participant.user_id === updatedUser.id
+									? {
+											...participant,
+											username: updatedUser.username,
+											display_name: updatedUser.display_name,
+										}
+									: participant,
+							),
+						}
+					: conversation,
+			),
+		);
 	}, []);
 
 	/** Ajoute ou remplace une conversation (création, ou mise à jour de groupe en direct). */
@@ -668,7 +692,7 @@ export function Chat() {
 	}
 
 	function handleCreated(conversation: Conversation) {
-		setIsCreating(false);
+		setCreationMode(null);
 		socketRef.current?.send({ type: 'conversation:subscribe', conversation_id: conversation.id });
 		setConversations((list) =>
 			sortConversations([conversation, ...list.filter((c) => c.id !== conversation.id)]),
@@ -710,6 +734,7 @@ export function Chat() {
 
 	const groupActions: GroupActions = {
 		rename: (name) => runGroupAction((id) => renameGroup(id, name), 'refresh'),
+		addMember: (userId) => runGroupAction((id) => addParticipant(id, userId), 'refresh'),
 		removeMember: (userId) => runGroupAction((id) => removeParticipant(id, userId), 'refresh'),
 		changeRole: (userId, role) =>
 			runGroupAction((id) => changeParticipantRole(id, userId, role), 'refresh'),
@@ -788,7 +813,12 @@ export function Chat() {
 
 	return (
 		<div class="chat">
-			<Header user={user} connectionStatus={socketStatus} />
+			<Header
+				user={user}
+				connectionStatus={socketStatus}
+				onUserUpdated={handleProfileUpdated}
+				onUnauthorized={isUnauthorized}
+			/>
 
 			<div
 				class={`chat-body ${mobileView === 'list' ? 'is-list' : 'is-conversation'}${membersOpen ? ' is-members-open' : ''}`}
@@ -801,16 +831,26 @@ export function Chat() {
 						</p>
 					)}
 
-					{isCreating ? (
+					{creationMode ? (
 						<NewConversationForm
+							mode={creationMode}
 							onCreated={handleCreated}
-							onCancel={() => setIsCreating(false)}
+							onCancel={() => setCreationMode(null)}
 							onUnauthorized={isUnauthorized}
 						/>
 					) : (
-						<button type="button" class="chat-new-toggle" onClick={() => setIsCreating(true)}>
-							+ Nouvelle conversation
-						</button>
+						<div class="chat-new-choices">
+							<button type="button" class="chat-new-toggle" onClick={() => setCreationMode('direct')}>
+								+ Message privé
+							</button>
+							<button
+								type="button"
+								class="chat-new-toggle is-secondary"
+								onClick={() => setCreationMode('group')}
+							>
+								+ Nouveau groupe
+							</button>
+						</div>
 					)}
 
 					<ul>
@@ -973,6 +1013,7 @@ export function Chat() {
 					conversation={active}
 					title={active ? conversationTitle(active, myId) : ''}
 					actions={groupActions}
+					onUnauthorized={isUnauthorized}
 					me={user}
 					myStatus={socketStatus}
 					presence={presence}

@@ -151,8 +151,14 @@
 }
 
 /* Nouvelle conversation */
-.chat-new-toggle {
+.chat-new-choices {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
 	margin: 10px 10px 0;
+}
+
+.chat-new-toggle {
 	padding: 10px;
 	border: none;
 	border-radius: 10px;
@@ -167,6 +173,15 @@
 	background-color: var(--color-primary-hover);
 }
 
+.chat-new-toggle.is-secondary {
+	background-color: var(--color-surface-item);
+	color: var(--color-text);
+}
+
+.chat-new-toggle.is-secondary:hover {
+	background-color: var(--color-surface-item-hover);
+}
+
 .chat-new {
 	display: flex;
 	flex-direction: column;
@@ -176,6 +191,11 @@
 	border-radius: 10px;
 	background-color: var(--color-surface-item);
 	font-size: calc(14px * var(--text-scale));
+}
+
+.chat-new h3 {
+	margin: 0 0 4px;
+	font-size: calc(15px * var(--text-scale));
 }
 
 .chat-new input {
@@ -595,6 +615,59 @@
 	border-radius: 8px;
 	font-family: inherit;
 	font-size: calc(14px * var(--text-scale));
+}
+
+.chat-members-add {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px;
+	border-radius: 10px;
+	background-color: var(--color-surface-item);
+	font-size: calc(13px * var(--text-scale));
+}
+
+.chat-members-add label {
+	font-size: inherit;
+}
+
+.chat-members-add p {
+	margin: 0;
+}
+
+.chat-members-add-results {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-height: 180px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	overflow-y: auto;
+}
+
+.chat-members-add-results button {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	padding: 8px;
+	border: none;
+	border-radius: 8px;
+	background-color: var(--color-surface);
+	color: var(--color-text);
+	font-family: inherit;
+	font-size: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.chat-members-add-results button:hover:enabled {
+	background-color: var(--color-surface-item-hover);
+}
+
+.chat-members-add-results button:disabled {
+	opacity: 0.6;
+	cursor: default;
 }
 
 .chat-members-action,

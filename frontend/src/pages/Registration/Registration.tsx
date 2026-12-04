@@ -72,7 +72,7 @@ export function Registration() {
             }
 
             if (response.status === 409) {
-                setErrorMessage('An account with this username or email already exists.');
+                setErrorMessage('Unable to create an account with these details. If you already have an account, sign in.');
                 return;
             }
 

@@ -238,7 +238,7 @@ async fn register_returns_conflict_for_duplicate_email_or_username() {
     assert_eq!(duplicate_email.status(), StatusCode::CONFLICT);
     assert_eq!(
         response_json(duplicate_email).await["error"],
-        "username or email already taken"
+        "unable to create an account with these details"
     );
 
     let (_, other_email) = unique_credentials();
@@ -246,7 +246,7 @@ async fn register_returns_conflict_for_duplicate_email_or_username() {
     assert_eq!(duplicate_username.status(), StatusCode::CONFLICT);
     assert_eq!(
         response_json(duplicate_username).await["error"],
-        "username or email already taken"
+        "unable to create an account with these details"
     );
 
     cleanup_user(&pool, &username).await;

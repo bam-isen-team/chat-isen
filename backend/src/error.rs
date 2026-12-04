@@ -25,9 +25,9 @@ pub enum AppError {
     #[error("{0}")]
     Validation(String),
 
-    /// Username or email already taken: 409, deliberately generic —
+    /// Username or email unavailable: 409, deliberately generic —
     /// a register probe must not reveal WHICH of the two exists.
-    #[error("username or email already taken")]
+    #[error("unable to create an account with these details")]
     Conflict,
 
     /// Login failed without revealing whether the account or password was

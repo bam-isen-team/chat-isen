@@ -706,9 +706,10 @@ async fn redis_relays_messages_and_receipts_between_websocket_instances_once() {
     wait_for_redis(&app_b).await;
     let (address_a, server_a) = start_server(app_a.clone()).await;
     let (address_b, server_b) = start_server(app_b.clone()).await;
-    let (mut alice, alice_rooms, _) = connect_authenticated(address_a, &app_a, &alice_token).await;
-    let (mut bob, bob_rooms, _) = connect_authenticated(address_b, &app_b, &bob_token).await;
-    let (mut mallory, mallory_rooms, _) =
+    let (mut alice, alice_rooms, _, _) =
+        connect_authenticated(address_a, &app_a, &alice_token).await;
+    let (mut bob, bob_rooms, _, _) = connect_authenticated(address_b, &app_b, &bob_token).await;
+    let (mut mallory, mallory_rooms, _, _) =
         connect_authenticated(address_b, &app_b, &mallory_token).await;
     assert!(alice_rooms.contains(&conversation_id));
     assert!(bob_rooms.contains(&conversation_id));

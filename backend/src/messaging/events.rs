@@ -339,6 +339,7 @@ mod tests {
         MessagingEvent::ReceiptUpdated(MessageReceiptEvent {
             conversation_id: Uuid::from_u128(1),
             message_id: Uuid::from_u128(2),
+            message_created_at: "2026-01-02T03:04:05Z".to_owned(),
             user_id: Uuid::from_u128(3),
             kind: ReceiptKind::Read,
             received_at: "2026-01-02T03:04:05Z".to_owned(),

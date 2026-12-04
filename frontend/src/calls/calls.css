@@ -176,6 +176,96 @@
 	font-size: 14px;
 }
 
+/* Live call-quality badge and its optional diagnostics panel. */
+.call-quality {
+	position: relative;
+	flex-shrink: 0;
+}
+
+.call-quality-button {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	min-height: 36px;
+	padding: 5px 10px;
+	border: 1px solid rgba(255, 255, 255, 0.18);
+	border-radius: 999px;
+	background: rgba(255, 255, 255, 0.08);
+	color: #e6edf7;
+	font: inherit;
+	font-size: 13px;
+	cursor: pointer;
+}
+
+.call-quality-button:hover {
+	background: rgba(255, 255, 255, 0.16);
+}
+
+.call-quality-button:focus-visible {
+	outline: 3px solid #fff;
+	outline-offset: 2px;
+}
+
+.call-quality-bars {
+	display: inline-flex;
+	align-items: flex-end;
+	gap: 2px;
+	height: 15px;
+}
+
+.call-quality-bars i {
+	width: 3px;
+	border-radius: 2px;
+	background: currentColor;
+}
+
+.call-quality-bars i:nth-child(1) { height: 6px; }
+.call-quality-bars i:nth-child(2) { height: 10px; }
+.call-quality-bars i:nth-child(3) { height: 15px; }
+.call-quality-button.is-good { color: #62d994; }
+.call-quality-button.is-fair { color: #f3c45d; }
+.call-quality-button.is-poor { color: #ff7777; }
+.call-quality-button.is-measuring { color: #a3b2c9; }
+.call-quality-button.is-fair .call-quality-bars i:last-child,
+.call-quality-button.is-poor .call-quality-bars i:nth-child(n + 2),
+.call-quality-button.is-measuring .call-quality-bars i { opacity: 0.35; }
+
+.call-quality-details {
+	position: absolute;
+	top: calc(100% + 8px);
+	right: 0;
+	z-index: 2;
+	width: min(300px, calc(100vw - 48px));
+	box-sizing: border-box;
+	padding: 14px;
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 12px;
+	background: #13233b;
+	color: #e6edf7;
+	box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+.call-quality-details h3 {
+	margin: 0 0 8px;
+	font-size: 15px;
+}
+
+.call-quality-details dl {
+	display: grid;
+	gap: 6px;
+	margin: 0;
+	font-size: 13px;
+}
+
+.call-quality-details dl > div {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.call-quality-details dt { color: #a3b2c9; }
+.call-quality-details dd { margin: 0; text-align: right; }
+
 .call-icon-button {
 	display: flex;
 	align-items: center;

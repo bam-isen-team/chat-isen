@@ -10,10 +10,11 @@
  * de la signalisation (on lui donne `sendSignal`).
  */
 import { stopStream } from './media';
-import type { PeerInfo, PeerState, SignalPayload } from './types';
+import type { CallQualityStats, PeerInfo, PeerState, SignalPayload } from './types';
 
 /** Délai laissé à une connexion « disconnected » pour revenir avant de tenter un redémarrage ICE. */
 const RECOVERY_DELAY_MS = 8000;
+const STATS_INTERVAL_MS = 1500;
 
 interface Peer {
 	userId: string;
@@ -25,6 +26,8 @@ interface Peer {
 	pendingIce: RTCIceCandidateInit[];
 	restarted: boolean;
 	recoveryTimer: ReturnType<typeof setTimeout> | null;
+	previousBytes: Map<string, { bytes: number; timestamp: number }>;
+	previousPackets: Map<string, { lost: number; received: number }>;
 }
 
 export interface CallSessionOptions {
@@ -37,11 +40,15 @@ export interface CallSessionOptions {
 	onChange: () => void;
 	/** Une connexion est définitivement perdue : l'appelant retire le participant. */
 	onPeerFailed: (userId: string) => void;
+	/** Publishes aggregated WebRTC quality metrics while the call is active. */
+	onStats: (stats: CallQualityStats) => void;
 }
 
 export class CallSession {
 	private peers = new Map<string, Peer>();
 	private closed = false;
+	private statsTimer: ReturnType<typeof setTimeout> | null = null;
+	private statsStarted = false;
 
 	constructor(private options: CallSessionOptions) {}
 
@@ -108,9 +115,18 @@ export class CallSession {
 		this.options.localStream.getVideoTracks().forEach((track) => (track.enabled = enabled));
 	}
 
+	/** Begin polling live connection and media statistics without overlapping requests. */
+	startStats() {
+		if (this.closed || this.statsStarted) return;
+		this.statsStarted = true;
+		void this.collectStats();
+	}
+
 	/** Ferme toutes les connexions et arrête micro et caméra. */
 	close() {
 		this.closed = true;
+		if (this.statsTimer) clearTimeout(this.statsTimer);
+		this.statsTimer = null;
 		this.peers.forEach((peer) => this.disposePeer(peer));
 		this.peers.clear();
 		stopStream(this.options.localStream);
@@ -129,6 +145,8 @@ export class CallSession {
 			pendingIce: [],
 			restarted: false,
 			recoveryTimer: null,
+			previousBytes: new Map(),
+				previousPackets: new Map(),
 		};
 		this.peers.set(userId, peer);
 
@@ -149,6 +167,129 @@ export class CallSession {
 		};
 		pc.onconnectionstatechange = () => this.onConnectionState(peer);
 		return peer;
+	}
+
+	/** Samples all peers and reports one compact set of call-wide metrics. */
+	private async collectStats() {
+		if (this.closed) return;
+		const peers = [...this.peers.values()].filter((peer) => peer.pc.connectionState !== 'closed');
+		if (peers.length === 0) return;
+
+		const values: CallQualityStats[] = [];
+		await Promise.all(
+			peers.map(async (peer) => {
+				try {
+					const report = await peer.pc.getStats();
+					if (!this.closed) values.push(this.readPeerStats(peer, report));
+				} catch {
+					// A browser may reject a sample while a peer connection is being replaced.
+				}
+			}),
+		);
+		if (this.closed) return;
+		if (values.length > 0) this.options.onStats(aggregateStats(values));
+		this.statsTimer = setTimeout(() => {
+			this.statsTimer = null;
+			void this.collectStats();
+		}, STATS_INTERVAL_MS);
+	}
+
+	/** Reads optional RTCStatsReport fields defensively for browser compatibility. */
+	private readPeerStats(peer: Peer, report: RTCStatsReport): CallQualityStats {
+		let rttMs: number | null = null;
+		let inboundLost = 0;
+		let inboundReceived = 0;
+		let jitterTotal = 0;
+		let jitterCount = 0;
+		let inboundBitrateKbps: number | null = null;
+		let outboundBitrateKbps: number | null = null;
+		let videoResolution: string | null = null;
+		let videoFps: number | null = null;
+		let connectionType: CallQualityStats['connectionType'] = 'unknown';
+
+		for (const stat of report.values()) {
+			const item = stat as RTCStats & Record<string, unknown>;
+			if (item.type === 'candidate-pair' && (item.selected === true || item.nominated === true)) {
+				const seconds = finiteNumber(item.currentRoundTripTime);
+				if (seconds !== null) rttMs = seconds * 1000;
+				const local = report.get(String(item.localCandidateId)) as (RTCStats & Record<string, unknown>) | undefined;
+				const candidateType = local?.candidateType;
+				if (candidateType === 'host' || candidateType === 'srflx' || candidateType === 'relay') connectionType = candidateType;
+			}
+			if (item.type === 'transport' && typeof item.selectedCandidatePairId === 'string') {
+				const pair = report.get(item.selectedCandidatePairId) as (RTCStats & Record<string, unknown>) | undefined;
+				const seconds = finiteNumber(pair?.currentRoundTripTime);
+				if (seconds !== null) rttMs = seconds * 1000;
+				const local = report.get(String(pair?.localCandidateId)) as (RTCStats & Record<string, unknown>) | undefined;
+				const candidateType = local?.candidateType;
+				if (candidateType === 'host' || candidateType === 'srflx' || candidateType === 'relay') connectionType = candidateType;
+			}
+			if (item.type === 'inbound-rtp' && item.isRemote !== true) {
+				const packets = this.packetLoss(peer, item);
+				inboundLost += packets.lost;
+				inboundReceived += packets.received;
+				const jitter = finiteNumber(item.jitter);
+				if (jitter !== null) {
+					jitterTotal += jitter * 1000;
+					jitterCount += 1;
+				}
+				if (item.kind === 'video' || item.mediaType === 'video') {
+					const width = finiteNumber(item.frameWidth);
+					const height = finiteNumber(item.frameHeight);
+					if (width !== null && height !== null) videoResolution = `${width} × ${height}`;
+					videoFps = finiteNumber(item.framesPerSecond);
+				}
+				inboundBitrateKbps = addRates(inboundBitrateKbps, this.bitrate(peer, item, 'inbound'));
+			}
+			if (item.type === 'remote-inbound-rtp') {
+				const packets = this.packetLoss(peer, item);
+				inboundLost += packets.lost;
+				inboundReceived += packets.received;
+				const seconds = finiteNumber(item.roundTripTime);
+				if (seconds !== null) rttMs = seconds * 1000;
+			}
+			if (item.type === 'outbound-rtp' && item.isRemote !== true) {
+				outboundBitrateKbps = addRates(outboundBitrateKbps, this.bitrate(peer, item, 'outbound'));
+			}
+		}
+
+		const totalPackets = inboundLost + inboundReceived;
+		return {
+			rttMs,
+			packetLossPercent: totalPackets > 0 ? (inboundLost / totalPackets) * 100 : null,
+			jitterMs: jitterCount > 0 ? jitterTotal / jitterCount : null,
+			inboundBitrateKbps,
+			outboundBitrateKbps,
+			videoResolution,
+			videoFps,
+			connectionType,
+		};
+	}
+
+	/** Computes bitrate from consecutive byte counters and timestamps. */
+	private bitrate(peer: Peer, item: RTCStats & Record<string, unknown>, direction: string): number | null {
+		const bytes = finiteNumber(item.bytesReceived) ?? finiteNumber(item.bytesSent);
+		const timestamp = finiteNumber(item.timestamp);
+		if (bytes === null || timestamp === null) return null;
+		const key = `${direction}:${String(item.id)}`;
+		const previous = peer.previousBytes.get(key);
+		peer.previousBytes.set(key, { bytes, timestamp });
+		if (!previous || timestamp <= previous.timestamp || bytes < previous.bytes) return null;
+		return ((bytes - previous.bytes) * 8) / (timestamp - previous.timestamp);
+	}
+
+	/** Calculates packet loss for this interval instead of over the full call. */
+	private packetLoss(peer: Peer, item: RTCStats & Record<string, unknown>) {
+		const lost = Math.max(0, finiteNumber(item.packetsLost) ?? 0);
+		const received = Math.max(0, finiteNumber(item.packetsReceived) ?? 0);
+		const key = String(item.id);
+		const previous = peer.previousPackets.get(key);
+		peer.previousPackets.set(key, { lost, received });
+		if (!previous) return { lost, received };
+		return {
+			lost: lost >= previous.lost ? lost - previous.lost : lost,
+			received: received >= previous.received ? received - previous.received : received,
+		};
 	}
 
 	private onConnectionState(peer: Peer) {
@@ -232,4 +373,37 @@ export class CallSession {
 		peer.pc.onconnectionstatechange = null;
 		peer.pc.close();
 	}
+}
+
+function finiteNumber(value: unknown): number | null {
+	return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function addRates(current: number | null, next: number | null): number | null {
+	if (current === null) return next;
+	return next === null ? current : current + next;
+}
+
+/** Combines peer measurements by averaging latency and summing media bitrates. */
+function aggregateStats(values: CallQualityStats[]): CallQualityStats {
+	const average = (items: Array<number | null>) => {
+		const available = items.filter((value): value is number => value !== null);
+		return available.length ? available.reduce((sum, value) => sum + value, 0) / available.length : null;
+	};
+	const sum = (items: Array<number | null>) => items.some((value) => value !== null)
+		? items.reduce<number>((total, value) => total + (value ?? 0), 0)
+		: null;
+	const connectionType = values.find((value) => value.connectionType === 'relay')?.connectionType
+		?? values.find((value) => value.connectionType !== 'unknown')?.connectionType
+		?? 'unknown';
+	return {
+		rttMs: average(values.map((value) => value.rttMs)),
+		packetLossPercent: average(values.map((value) => value.packetLossPercent)),
+		jitterMs: average(values.map((value) => value.jitterMs)),
+		inboundBitrateKbps: sum(values.map((value) => value.inboundBitrateKbps)),
+		outboundBitrateKbps: sum(values.map((value) => value.outboundBitrateKbps)),
+		videoResolution: values.find((value) => value.videoResolution)?.videoResolution ?? null,
+		videoFps: average(values.map((value) => value.videoFps)),
+		connectionType,
+	};
 }

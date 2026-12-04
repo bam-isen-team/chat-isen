@@ -74,3 +74,15 @@ export interface PeerInfo {
 
 /** Statut affiché dans la vue d'appel. */
 export type CallStatus = 'connecting' | 'connected' | 'reconnecting';
+
+/** Aggregated media and network measurements for the active call. */
+export interface CallQualityStats {
+	rttMs: number | null;
+	packetLossPercent: number | null;
+	jitterMs: number | null;
+	inboundBitrateKbps: number | null;
+	outboundBitrateKbps: number | null;
+	videoResolution: string | null;
+	videoFps: number | null;
+	connectionType: 'host' | 'srflx' | 'relay' | 'unknown';
+}

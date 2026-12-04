@@ -111,6 +111,7 @@ impl Modify for BearerAuth {
 /// allowed methods and headers are limited to those currently used by the API.
 pub fn build_router(state: AppState) -> Router {
     let allowed_origins = state.config.cors_allowed_origins.clone();
+    let metrics = state.metrics.clone();
     // Only password/refresh operations consume these quotas; GET /auth/me is
     // authenticated but does not use the request-rate buckets.
     let limited_auth_routes = Router::new()
@@ -193,6 +194,10 @@ pub fn build_router(state: AppState) -> Router {
         .merge(messaging_routes)
         .merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .with_state(state)
+        .layer(middleware::from_fn_with_state(
+            metrics,
+            crate::metrics::track_http_request,
+        ))
         .layer(
             CorsLayer::new()
                 .allow_origin(allowed_origins)
@@ -200,6 +205,13 @@ pub fn build_router(state: AppState) -> Router {
                 .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
                 .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]),
         )
+}
+
+/// Build the loopback-only Prometheus router, separate from the public API.
+pub fn build_metrics_router(state: AppState) -> Router {
+    Router::new()
+        .route("/metrics", get(crate::metrics::scrape_metrics))
+        .with_state(state)
 }
 
 /// Check that PostgreSQL is reachable and can execute a simple query.
@@ -247,7 +259,7 @@ async fn redis_health(State(state): State<AppState>) -> StatusCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{ApiDoc, build_router};
+    use super::{ApiDoc, build_metrics_router, build_router};
     use crate::{config::Config, state::AppState};
     use axum::{
         Router,
@@ -255,6 +267,7 @@ mod tests {
         http::{Request, StatusCode, header},
     };
     use deadpool_postgres::{Manager, Pool};
+    use http_body_util::BodyExt;
     use rstest::rstest;
     use serde_json::json;
     use std::sync::Arc;
@@ -262,7 +275,7 @@ mod tests {
     use utoipa::OpenApi;
 
     /// Build the router with a lazy, deliberately unreachable database pool.
-    fn test_router() -> Router {
+    fn test_state() -> AppState {
         let pg_config = "host=127.0.0.1 port=1 user=test dbname=chatisen_test"
             .parse()
             .expect("valid test database config");
@@ -275,7 +288,11 @@ mod tests {
             "127.0.0.1:0".parse().expect("valid test bind address"),
         );
 
-        build_router(AppState::new(pool, Arc::new(config)))
+        AppState::new(pool, Arc::new(config))
+    }
+
+    fn test_router() -> Router {
+        build_router(test_state())
     }
 
     /// Ensure registration is rate limited while the idempotent logout route is not.
@@ -405,5 +422,62 @@ mod tests {
             .expect("profile update response");
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn metrics_endpoint_uses_prometheus_format_and_is_not_on_the_api_router() {
+        let state = test_state();
+        let api = build_router(state.clone());
+        let metrics = build_metrics_router(state);
+        let health = api
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .expect("build health request"),
+            )
+            .await
+            .expect("health response");
+        assert_eq!(health.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let public_metrics = api
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .expect("build public metrics request"),
+            )
+            .await
+            .expect("public metrics response");
+        assert_eq!(public_metrics.status(), StatusCode::NOT_FOUND);
+
+        let response = metrics
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .expect("build private metrics request"),
+            )
+            .await
+            .expect("private metrics response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; version=0.0.4; charset=utf-8"
+        );
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("read metrics body")
+            .to_bytes();
+        let exposition = String::from_utf8(body.to_vec()).expect("metrics are UTF-8");
+        assert!(exposition.contains("# TYPE http_requests_total counter"));
+        assert!(
+            exposition
+                .contains("http_requests_total{method=\"GET\",route=\"/health\",status=\"503\"} 1")
+        );
+        assert!(exposition.contains("db_pool_connections{state=\"max\"}"));
     }
 }

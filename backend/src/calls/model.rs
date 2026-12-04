@@ -70,6 +70,17 @@ impl CallType {
 }
 
 impl CallStatus {
+    /// Stable metric label for a committed lifecycle transition.
+    pub(crate) fn as_metric(self) -> &'static str {
+        match self {
+            Self::Ringing => "ringing",
+            Self::Active => "active",
+            Self::Declined => "declined",
+            Self::Missed => "missed",
+            Self::Ended => "ended",
+        }
+    }
+
     fn from_db(label: &str) -> Option<Self> {
         match label {
             "ringing" => Some(Self::Ringing),

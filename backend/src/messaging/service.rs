@@ -37,14 +37,17 @@ pub(crate) async fn send_message(
         )));
     }
 
-    let (message, recipient_ids, created) = repository::persist_message(
+    let db_timer = state.metrics.time_db_operation("message_persist");
+    let persisted = repository::persist_message(
         state,
         identity.user_id,
         conversation_id,
         content,
         client_message_id,
     )
-    .await?;
+    .await;
+    drop(db_timer);
+    let (message, recipient_ids, created) = persisted?;
     let event = MessageCreatedEvent {
         conversation_id,
         message,
@@ -52,6 +55,7 @@ pub(crate) async fn send_message(
         recipient_ids,
     };
     if created {
+        state.metrics.record_message_sent();
         let _has_active_subscribers = state
             .messaging_events
             .publish(MessagingEvent::MessageCreated(event.clone()));

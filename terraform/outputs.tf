@@ -4,8 +4,13 @@ output "load_balancer_ip" {
 }
 
 output "turn_public_ip" {
-  description = "Public address clients use for STUN/TURN. Configure relay credentials and relay port range in the server."
-  value       = google_compute_instance.turn.network_interface[0].access_config[0].nat_ip
+  description = "Static public address of the STUN/TURN VM. Point turn_domain_name's A record here."
+  value       = google_compute_address.turn.address
+}
+
+output "turn_urls" {
+  description = "STUN/TURN URLs handed to the backend (STUN_URLS / TURN_URLS)."
+  value       = concat(local.stun_urls, local.turn_urls)
 }
 
 output "cloud_sql_private_ip" {
@@ -42,6 +47,7 @@ output "secret_resource_names" {
     redis_url            = google_secret_manager_secret.redis_url.id
     jwt_secret           = google_secret_manager_secret.jwt_secret.id
     cors_allowed_origins = google_secret_manager_secret.cors_origins.id
+    turn_shared_secret   = google_secret_manager_secret.turn_shared_secret.id
   }
 }
 

@@ -47,6 +47,11 @@ resource "google_compute_firewall" "backend_from_lb" {
   }
 }
 
+# STUN/TURN is reached directly by browsers, never through the HTTP(S) load
+# balancer. Only the TURN VM is targeted (by its service account), and only
+# with the ports coturn really listens on: 3478 UDP/TCP and the UDP relay
+# range configured in coturn. TCP 443 (TURN/TLS) opens only once a certificate
+# is provisioned on the VM (turn_tls_enabled).
 resource "google_compute_firewall" "turn" {
   name                    = "${var.app_name}-turn-ingress"
   network                 = google_compute_network.vpc.name
@@ -60,8 +65,18 @@ resource "google_compute_firewall" "turn" {
   }
   allow {
     protocol = "tcp"
-    ports    = ["3478", "443"]
+    ports    = var.turn_tls_enabled ? ["3478", "443"] : ["3478"]
   }
+}
+
+# Static public address of the TURN VM, distinct from the load balancer's
+# global address (both may listen on 443). Point turn_domain_name here.
+resource "google_compute_address" "turn" {
+  name         = "${var.app_name}-turn-ip"
+  region       = var.region
+  address_type = "EXTERNAL"
+  network_tier = "PREMIUM"
+  depends_on   = [google_project_service.apis]
 }
 
 resource "google_compute_firewall" "iap_ssh" {
@@ -229,6 +244,27 @@ resource "google_secret_manager_secret_iam_member" "cors_origins_accessor" {
   member    = "serviceAccount:${google_service_account.backend.email}"
 }
 
+# Shared with coturn (static-auth-secret) to sign time-limited TURN
+# credentials. Only the backend (signs) and the TURN VM (verifies) read it.
+resource "google_secret_manager_secret" "turn_shared_secret" {
+  secret_id = "${var.app_name}-turn-shared-secret"
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_iam_member" "turn_secret_backend_accessor" {
+  secret_id = google_secret_manager_secret.turn_shared_secret.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.backend.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "turn_secret_turn_accessor" {
+  secret_id = google_secret_manager_secret.turn_shared_secret.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.turn.email}"
+}
+
 resource "google_secret_manager_secret" "jwt_secret" {
   secret_id = "${var.app_name}-jwt-secret"
   replication {
@@ -241,6 +277,17 @@ resource "google_secret_manager_secret" "cors_origins" {
   replication {
     auto {}
   }
+}
+
+locals {
+  # Browsers reach TURN by its DNS name when one is configured, else by its static IP.
+  turn_host      = var.turn_domain_name != "" ? var.turn_domain_name : google_compute_address.turn.address
+  turn_port_span = split("-", var.turn_udp_ports)
+  stun_urls      = ["stun:${local.turn_host}:3478"]
+  turn_urls = concat(
+    ["turn:${local.turn_host}:3478?transport=udp", "turn:${local.turn_host}:3478?transport=tcp"],
+    var.turn_tls_enabled ? ["turns:${local.turn_host}:443?transport=tcp"] : [],
+  )
 }
 
 locals {
@@ -273,8 +320,15 @@ resource "google_compute_instance" "backend" {
       jwt_secret      = google_secret_manager_secret.jwt_secret.secret_id
       cors_secret     = google_secret_manager_secret.cors_origins.secret_id
       redis_secret    = google_secret_manager_secret.redis_url.secret_id
+      turn_secret     = google_secret_manager_secret.turn_shared_secret.secret_id
+      stun_urls       = join(",", local.stun_urls)
+      turn_urls       = join(",", local.turn_urls)
     }), "\r\n", "\n")
     enable-oslogin = "TRUE"
+    # Read by backend-deploy.sh (CI deployments) to keep the TURN settings.
+    turn-secret-name = google_secret_manager_secret.turn_shared_secret.secret_id
+    stun-urls        = join(",", local.stun_urls)
+    turn-urls        = join(",", local.turn_urls)
   }
   labels = var.labels
   depends_on = [
@@ -286,6 +340,7 @@ resource "google_compute_instance" "backend" {
     google_secret_manager_secret_iam_member.redis_url_accessor,
     google_secret_manager_secret_iam_member.jwt_accessor,
     google_secret_manager_secret_iam_member.cors_origins_accessor,
+    google_secret_manager_secret_iam_member.turn_secret_backend_accessor,
   ]
 }
 
@@ -299,16 +354,32 @@ resource "google_compute_instance" "turn" {
   }
   network_interface {
     subnetwork = google_compute_subnetwork.app.id
-    access_config {}
+    access_config {
+      nat_ip       = google_compute_address.turn.address
+      network_tier = "PREMIUM"
+    }
   }
   service_account {
     email  = google_service_account.turn.email
     scopes = ["cloud-platform"]
   }
-  metadata = merge({ enable-oslogin = "TRUE" }, var.turn_image != "" ? {
-    gce-container-declaration = templatefile("${path.module}/turn-container-declaration.yaml.tftpl", { image = var.turn_image })
-  } : {})
-  labels = var.labels
+  metadata = {
+    # Container-Optimized OS runs this script at every boot: reads the shared
+    # secret from Secret Manager, then runs coturn with host networking.
+    startup-script = replace(templatefile("${path.module}/turn-startup.sh.tftpl", {
+      image       = var.turn_image
+      project_id  = var.project_id
+      turn_secret = google_secret_manager_secret.turn_shared_secret.secret_id
+      external_ip = google_compute_address.turn.address
+      realm       = var.turn_domain_name != "" ? var.turn_domain_name : var.app_name
+      min_port    = local.turn_port_span[0]
+      max_port    = local.turn_port_span[1]
+      tls_enabled = var.turn_tls_enabled
+    }), "\r\n", "\n")
+    enable-oslogin = "TRUE"
+  }
+  labels     = var.labels
+  depends_on = [google_secret_manager_secret_iam_member.turn_secret_turn_accessor]
 }
 
 resource "google_compute_health_check" "backend" {

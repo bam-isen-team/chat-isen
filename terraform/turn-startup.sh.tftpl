@@ -1,0 +1,120 @@
+#!/bin/bash
+# Startup script of the STUN/TURN VM (Container-Optimized OS): runs coturn with
+# time-limited REST credentials (use-auth-secret). The shared secret is read
+# from Secret Manager at every boot and is never written to Terraform state,
+# metadata or logs. It runs again on every boot.
+set -euo pipefail
+
+IMAGE="${image}"
+PROJECT_ID="${project_id}"
+TURN_SECRET="${turn_secret}"
+EXTERNAL_IP="${external_ip}"
+REALM="${realm}"
+MIN_PORT="${min_port}"
+MAX_PORT="${max_port}"
+
+# The VM sits behind 1:1 NAT: coturn must announce the static external IP and
+# bind the relay sockets on the internal one.
+INTERNAL_IP="$(curl --fail --silent --show-error -H 'Metadata-Flavor: Google' \
+  'http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/ip')"
+
+ACCESS_TOKEN="$(curl --fail --silent --show-error \
+  -H 'Metadata-Flavor: Google' \
+  'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token' \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')"
+SHARED_SECRET="$(curl --fail --silent --show-error \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  "https://secretmanager.googleapis.com/v1/projects/$PROJECT_ID/secrets/$TURN_SECRET/versions/latest:access" \
+  | sed -n 's/.*"data":"\([^"]*\)".*/\1/p' \
+  | base64 --decode)"
+unset ACCESS_TOKEN
+if [[ -z "$SHARED_SECRET" ]]; then
+  echo "The TURN shared secret resolved to an empty value" >&2
+  exit 1
+fi
+
+# Container-Optimized OS drops inbound traffic by default: open only the ports
+# also allowed by the VPC firewall rule of this VM.
+open_port() {
+  iptables -C INPUT -p "$1" --dport "$2" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p "$1" --dport "$2" -j ACCEPT
+}
+open_port udp 3478
+open_port tcp 3478
+open_port udp "$MIN_PORT:$MAX_PORT"
+%{ if tls_enabled ~}
+open_port tcp 443
+%{ endif ~}
+
+# The configuration holds the secret: keep it in a root-only tmpfs directory.
+# The file itself must stay readable by the unprivileged coturn user.
+CONFIG_DIR=/run/coturn
+mkdir -p "$CONFIG_DIR"
+chmod 700 "$CONFIG_DIR"
+CONFIG_FILE="$CONFIG_DIR/turnserver.conf"
+umask 022
+cat > "$CONFIG_FILE" <<EOF
+listening-port=3478
+external-ip=$EXTERNAL_IP/$INTERNAL_IP
+relay-ip=$INTERNAL_IP
+min-port=$MIN_PORT
+max-port=$MAX_PORT
+realm=$REALM
+fingerprint
+use-auth-secret
+static-auth-secret=$SHARED_SECRET
+stale-nonce=600
+user-quota=12
+total-quota=1200
+no-cli
+no-multicast-peers
+no-rfc5780
+pidfile=/var/tmp/turnserver.pid
+log-file=stdout
+# Never relay towards private, loopback, link-local (metadata server) or
+# carrier-grade NAT ranges: TURN must not become a door into the VPC.
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.0.0.0-192.0.0.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=198.18.0.0-198.19.255.255
+denied-peer-ip=::1
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+%{ if tls_enabled ~}
+tls-listening-port=443
+cert=/etc/coturn/tls/fullchain.pem
+pkey=/etc/coturn/tls/privkey.pem
+no-tlsv1
+no-tlsv1_1
+%{ else ~}
+no-tls
+no-dtls
+%{ endif ~}
+EOF
+chmod 644 "$CONFIG_FILE"
+unset SHARED_SECRET
+
+for attempt in $(seq 1 20); do
+  if docker pull "$IMAGE"; then
+    break
+  fi
+  echo "docker pull $IMAGE failed (attempt $attempt/20), retrying in 15s"
+  sleep 15
+done
+
+docker rm -f chat-isen-turn 2>/dev/null || true
+# Host networking: coturn binds 3478 and every relay port of the range directly.
+docker run -d \
+  --name chat-isen-turn \
+  --restart=always \
+  --network host \
+  -v "$CONFIG_FILE:/etc/coturn/turnserver.conf:ro" \
+%{ if tls_enabled ~}
+  -v /var/lib/coturn-tls:/etc/coturn/tls:ro \
+%{ endif ~}
+  "$IMAGE" -c /etc/coturn/turnserver.conf

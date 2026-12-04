@@ -26,6 +26,11 @@ use uuid::Uuid;
 
 use crate::{
     auth::identity::AuthIdentity,
+    calls::{
+        model::{CallResponse, CallStatus, CallType, EndReason},
+        service::{self as call_service, CallError},
+        signal::{SensitiveText, WebRtcSignal},
+    },
     error::{AppError, ErrorResponse},
     messaging::{
         events::{MessagingEvent, ParticipantReceiptMarkers, PresenceUpdatedEvent, ReceiptKind},
@@ -75,6 +80,35 @@ impl PresenceStore {
         } else {
             Ok(false)
         }
+    }
+
+    /// Register a socket without a WebSocket (unit tests of shared presence).
+    #[cfg(test)]
+    pub(crate) fn connect_for_tests(&self, user_id: Uuid) {
+        let _ = self.connect(user_id);
+    }
+
+    /// Unregister a socket registered with [`Self::connect_for_tests`].
+    #[cfg(test)]
+    pub(crate) fn disconnect_for_tests(&self, user_id: Uuid) {
+        let _ = self.disconnect(user_id);
+    }
+
+    /// Number of sockets this instance holds for the user (0 if poisoned).
+    pub(crate) fn count(&self, user_id: Uuid) -> usize {
+        self.connections
+            .lock()
+            .map(|connections| connections.get(&user_id).copied().unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    /// Copy of every user's local socket count, used to sync shared presence.
+    pub(crate) fn snapshot(&self) -> Result<Vec<(Uuid, usize)>, ()> {
+        let connections = self.connections.lock().map_err(|_| ())?;
+        Ok(connections
+            .iter()
+            .map(|(user, count)| (*user, *count))
+            .collect())
     }
 
     /// Return the online users from a database-authorized peer set.
@@ -189,9 +223,51 @@ struct WsAuthenticationErrorFrame {
 }
 
 /// Application command accepted from an authenticated WebSocket client.
+///
+/// SDP and ICE fields use [`SensitiveText`] so a `Debug` print of a frame can
+/// never write them to the logs.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 enum WsClientFrame {
+    /// Ring the other member of a private two-member conversation.
+    #[serde(rename = "call:invite")]
+    CallInvite {
+        /// Private conversation where the call happens.
+        conversation_id: Uuid,
+        /// The other member of the conversation.
+        target_user_id: Uuid,
+        /// `audio` or `video`.
+        call_type: CallType,
+    },
+    /// Accept a ringing call (callee only).
+    #[serde(rename = "call:accept")]
+    CallAccept { call_id: Uuid },
+    /// Decline a ringing call (callee only).
+    #[serde(rename = "call:reject")]
+    CallReject { call_id: Uuid },
+    /// Hang up, cancel or decline a live call; `reason` is `hangup` (default) or `failed`.
+    #[serde(rename = "call:hangup")]
+    CallHangup {
+        call_id: Uuid,
+        #[serde(default)]
+        reason: Option<EndReason>,
+    },
+    /// SDP offer for the other participant.
+    #[serde(rename = "webrtc:offer")]
+    WebRtcOffer { call_id: Uuid, sdp: SensitiveText },
+    /// SDP answer for the other participant.
+    #[serde(rename = "webrtc:answer")]
+    WebRtcAnswer { call_id: Uuid, sdp: SensitiveText },
+    /// Trickled ICE candidate for the other participant.
+    #[serde(rename = "webrtc:ice-candidate")]
+    WebRtcIceCandidate {
+        call_id: Uuid,
+        candidate: SensitiveText,
+        #[serde(default)]
+        sdp_mid: Option<String>,
+        #[serde(default)]
+        sdp_mline_index: Option<u16>,
+    },
     /// Persist a new message and publish it to the conversation participants.
     #[serde(rename = "message:send")]
     SendMessage {
@@ -327,6 +403,98 @@ enum WsServerFrame {
         /// Error category suitable for client handling.
         code: &'static str,
     },
+    /// A call command was refused; same `error` frame, with the call it concerns.
+    #[serde(rename = "error")]
+    CallError {
+        /// `invalid_request`, `forbidden`, `invalid_state`, `busy`,
+        /// `not_supported`, `payload_too_large`, `unauthorized` or `internal_error`.
+        code: &'static str,
+        /// Call referenced by the refused command, when it had one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        call_id: Option<Uuid>,
+    },
+    /// Sent to the caller: the invitation is ringing (gives the `call_id`).
+    #[serde(rename = "call:ringing")]
+    CallRinging { call: CallResponse },
+    /// Sent to every socket of the callee.
+    #[serde(rename = "call:invite")]
+    CallInvite { call: CallResponse },
+    /// The callee accepted; other callee tabs stop ringing.
+    #[serde(rename = "call:accept")]
+    CallAccept { call: CallResponse },
+    /// The callee declined.
+    #[serde(rename = "call:reject")]
+    CallReject { call: CallResponse },
+    /// The call ended; `call.end_reason` says why.
+    #[serde(rename = "call:hangup")]
+    CallHangup { call: CallResponse },
+    /// Nobody answered in time.
+    #[serde(rename = "call:missed")]
+    CallMissed { call: CallResponse },
+    /// SDP offer from the other participant.
+    #[serde(rename = "webrtc:offer")]
+    WebRtcOffer {
+        call_id: Uuid,
+        from_user_id: Uuid,
+        sdp: SensitiveText,
+    },
+    /// SDP answer from the other participant.
+    #[serde(rename = "webrtc:answer")]
+    WebRtcAnswer {
+        call_id: Uuid,
+        from_user_id: Uuid,
+        sdp: SensitiveText,
+    },
+    /// ICE candidate from the other participant.
+    #[serde(rename = "webrtc:ice-candidate")]
+    WebRtcIceCandidate {
+        call_id: Uuid,
+        from_user_id: Uuid,
+        candidate: SensitiveText,
+        sdp_mid: Option<String>,
+        sdp_mline_index: Option<u16>,
+    },
+}
+
+/// Frame announcing a call transition to one of its participants.
+fn call_frame(call: CallResponse, user_id: Uuid) -> WsServerFrame {
+    match call.status {
+        CallStatus::Ringing if call.caller_id == Some(user_id) => {
+            WsServerFrame::CallRinging { call }
+        }
+        CallStatus::Ringing => WsServerFrame::CallInvite { call },
+        CallStatus::Active => WsServerFrame::CallAccept { call },
+        CallStatus::Declined => WsServerFrame::CallReject { call },
+        CallStatus::Missed => WsServerFrame::CallMissed { call },
+        CallStatus::Ended => WsServerFrame::CallHangup { call },
+    }
+}
+
+/// Frame delivering a relayed signaling message to its recipient.
+fn signal_frame(call_id: Uuid, from_user_id: Uuid, signal: WebRtcSignal) -> WsServerFrame {
+    match signal {
+        WebRtcSignal::Offer { sdp } => WsServerFrame::WebRtcOffer {
+            call_id,
+            from_user_id,
+            sdp: SensitiveText(sdp),
+        },
+        WebRtcSignal::Answer { sdp } => WsServerFrame::WebRtcAnswer {
+            call_id,
+            from_user_id,
+            sdp: SensitiveText(sdp),
+        },
+        WebRtcSignal::IceCandidate {
+            candidate,
+            sdp_mid,
+            sdp_mline_index,
+        } => WsServerFrame::WebRtcIceCandidate {
+            call_id,
+            from_user_id,
+            candidate: SensitiveText(candidate),
+            sdp_mid,
+            sdp_mline_index,
+        },
+    }
 }
 
 /// Issue a single-use ticket for a WebSocket connection.
@@ -615,6 +783,29 @@ async fn run_authenticated_socket(mut socket: WebSocket, state: AppState, identi
                             break;
                         }
                     }
+                    Ok(MessagingEvent::CallChanged(event))
+                        if event.call.has_participant(identity.user_id) =>
+                    {
+                        if send_server_frame(&mut socket, &call_frame(event.call, identity.user_id))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(MessagingEvent::WebRtcSignal(event))
+                        if event.to_user_id == identity.user_id =>
+                    {
+                        if send_server_frame(
+                            &mut socket,
+                            &signal_frame(event.call_id, event.from_user_id, event.signal),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(MessagingEvent::ConversationChanged(event))
                         if event.user_id == identity.user_id =>
                     {
@@ -703,6 +894,105 @@ async fn handle_client_frame(
         }
     };
 
+    let (call_id, result) = match frame {
+        WsClientFrame::CallInvite {
+            conversation_id,
+            target_user_id,
+            call_type,
+        } => (
+            None,
+            call_service::invite(state, identity, conversation_id, target_user_id, call_type)
+                .await
+                .map(drop),
+        ),
+        WsClientFrame::CallAccept { call_id } => (
+            Some(call_id),
+            call_service::accept(state, identity, call_id)
+                .await
+                .map(drop),
+        ),
+        WsClientFrame::CallReject { call_id } => (
+            Some(call_id),
+            call_service::reject(state, identity, call_id)
+                .await
+                .map(drop),
+        ),
+        WsClientFrame::CallHangup { call_id, reason } => (
+            Some(call_id),
+            call_service::hangup(
+                state,
+                identity,
+                call_id,
+                reason.unwrap_or(EndReason::Hangup),
+            )
+            .await
+            .map(drop),
+        ),
+        WsClientFrame::WebRtcOffer { call_id, sdp } => (
+            Some(call_id),
+            call_service::relay_signal(
+                state,
+                identity,
+                call_id,
+                WebRtcSignal::Offer { sdp: sdp.0 },
+            )
+            .await,
+        ),
+        WsClientFrame::WebRtcAnswer { call_id, sdp } => (
+            Some(call_id),
+            call_service::relay_signal(
+                state,
+                identity,
+                call_id,
+                WebRtcSignal::Answer { sdp: sdp.0 },
+            )
+            .await,
+        ),
+        WsClientFrame::WebRtcIceCandidate {
+            call_id,
+            candidate,
+            sdp_mid,
+            sdp_mline_index,
+        } => (
+            Some(call_id),
+            call_service::relay_signal(
+                state,
+                identity,
+                call_id,
+                WebRtcSignal::IceCandidate {
+                    candidate: candidate.0,
+                    sdp_mid,
+                    sdp_mline_index,
+                },
+            )
+            .await,
+        ),
+        other => {
+            handle_messaging_frame(socket, state, identity, subscribed_conversations, other).await;
+            return;
+        }
+    };
+    if let Err(error) = result {
+        let _ = send_server_frame(socket, &call_error_frame(error, call_id)).await;
+    }
+}
+
+/// Error frame for a refused call or signaling command.
+fn call_error_frame(error: CallError, call_id: Option<Uuid>) -> WsServerFrame {
+    WsServerFrame::CallError {
+        code: error.code(),
+        call_id,
+    }
+}
+
+/// Apply one messaging or room command to the authenticated connection.
+async fn handle_messaging_frame(
+    socket: &mut WebSocket,
+    state: &AppState,
+    identity: AuthIdentity,
+    subscribed_conversations: &mut HashSet<Uuid>,
+    frame: WsClientFrame,
+) {
     match frame {
         WsClientFrame::SendMessage {
             conversation_id,
@@ -817,6 +1107,8 @@ async fn handle_client_frame(
                 .await;
             }
         }
+        // Call and signaling frames are dispatched by `handle_client_frame`.
+        _ => {}
     }
 }
 
@@ -827,6 +1119,7 @@ fn app_error_code(error: &AppError) -> &'static str {
         AppError::Conflict => "conflict",
         AppError::Unauthorized | AppError::Unauthenticated => "unauthorized",
         AppError::Forbidden => "forbidden",
+        AppError::StateConflict(_) => "invalid_state",
         AppError::Internal => "internal_error",
     }
 }

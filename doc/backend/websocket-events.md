@@ -285,6 +285,144 @@ other participants:
 Typing state is not saved. When Redis is configured it is relayed to other
 instances, but it can be missed while a client or instance is disconnected.
 
+## Audio/video calls (1-to-1)
+
+The backend authorizes calls, relays WebRTC signaling and records call
+metadata. It never carries media: browsers connect directly, or through the
+TURN server when NAT prevents it. Calls are only available in `private`
+conversations with exactly two members; the invitation names the other member
+explicitly.
+
+### Lifecycle
+
+| Transition | Trigger | Result |
+| --- | --- | --- |
+| invitation | `call:invite` by a member | `ringing` |
+| acceptance | `call:accept` by the callee | `active` |
+| refusal | `call:reject` (or `call:hangup`) by the callee while ringing | `declined` |
+| no answer | 30 s without answer (`CALL_RING_TIMEOUT_SECS`) | `missed` (`timeout`) |
+| hang-up | `call:hangup` by a participant | `ended` (`hangup` or `failed`) |
+| departure | a participant has no socket on any instance for 10 s | `ended` (`disconnected`) |
+
+Every transition is a conditional SQL update, so concurrent commands cannot
+accept a call twice or revive a finished call. A user can only be in one
+ringing or active call at a time, across all conversations: invitations lock
+both users in a transaction and answer `busy` otherwise. Ringing expiry is
+decided by the database (`started_at` + delay); a sweeper running on every
+instance publishes `call:missed`, including after a restart.
+
+The invitation rings on every tab of the callee. The `call:accept` frame
+reaches all of them: a tab that did not send the acceptance should stop
+ringing ("answered elsewhere").
+
+### Client commands
+
+```json
+{ "type": "call:invite", "conversation_id": "<uuid>", "target_user_id": "<uuid>", "call_type": "audio" }
+{ "type": "call:accept", "call_id": "<uuid>" }
+{ "type": "call:reject", "call_id": "<uuid>" }
+{ "type": "call:hangup", "call_id": "<uuid>", "reason": "hangup" }
+{ "type": "webrtc:offer", "call_id": "<uuid>", "sdp": "<session-description>" }
+{ "type": "webrtc:answer", "call_id": "<uuid>", "sdp": "<session-description>" }
+{ "type": "webrtc:ice-candidate", "call_id": "<uuid>", "candidate": "<candidate>", "sdp_mid": "0", "sdp_mline_index": 0 }
+```
+
+`call_type` is `audio` or `video`. `reason` is optional: `hangup` (default) or
+`failed` when the media connection could not be established. An empty
+`candidate` marks the end of ICE gathering.
+
+### Server events
+
+Both participants receive lifecycle events with the call metadata:
+
+```json
+{
+  "type": "call:accept",
+  "call": {
+    "id": "<uuid>",
+    "conversation_id": "<uuid>",
+    "caller_id": "<uuid>",
+    "callee_id": "<uuid>",
+    "call_type": "video",
+    "status": "active",
+    "started_at": "2026-12-03T14:00:00+00:00",
+    "answered_at": "2026-12-03T14:00:04+00:00",
+    "ended_at": null,
+    "end_reason": null
+  }
+}
+```
+
+| Event | Recipient | Meaning |
+| --- | --- | --- |
+| `call:ringing` | caller | the invitation is ringing; gives `call.id` |
+| `call:invite` | callee (all tabs) | incoming call |
+| `call:accept` | both | `active` |
+| `call:reject` | both | `declined` |
+| `call:missed` | both | `missed`, `end_reason: "timeout"` |
+| `call:hangup` | both | `ended`; `end_reason` is `hangup`, `failed` or `disconnected` |
+
+Signaling frames go to the other participant only. The server derives the
+recipient from the stored call, so a client can never address another user:
+
+```json
+{ "type": "webrtc:offer", "call_id": "<uuid>", "from_user_id": "<uuid>", "sdp": "<session-description>" }
+```
+
+`webrtc:answer` and `webrtc:ice-candidate` (with `candidate`, `sdp_mid` and
+`sdp_mline_index`) have the same shape. Signaling is accepted only from a
+participant while the call is `ringing` (not expired) or `active`.
+
+SDP descriptions and ICE candidates can reveal network addresses: they are
+never stored in PostgreSQL, never kept in Redis (Pub/Sub only relays them) and
+never logged. An SDP is limited to 32 KiB (a Chrome audio+video offer measures
+about 6 KB with its host candidates) and a candidate to 1 KiB.
+
+### Errors
+
+Refused call commands use the common error frame, with the call they concern
+when the command had one:
+
+```json
+{ "type": "error", "code": "busy" }
+{ "type": "error", "code": "invalid_state", "call_id": "<uuid>" }
+```
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_event` | malformed frame or missing field |
+| `invalid_request` | wrong target, empty SDP, unsupported hang-up reason |
+| `forbidden` | unknown call or conversation, or not a participant |
+| `invalid_state` | the call does not allow this command (finished, expired, caller accepting…) |
+| `busy` | the caller or the callee is already in a call |
+| `not_supported` | not a private two-member conversation |
+| `payload_too_large` | SDP or candidate over its limit |
+
+### HTTP endpoints
+
+- `GET /calls/{call_id}/ice-servers` returns the STUN/TURN servers to pass to
+  `RTCPeerConnection`, with temporary TURN credentials (`username`
+  `"<expiry>:<user id>"`, `credential` signed with HMAC-SHA1 as coturn expects)
+  and `ttl_seconds`. Only participants of a ringing or active call get them
+  (`403` otherwise, `409` once the call is over). The caller calls it after
+  `call:ringing`, the callee after `call:invite`.
+- `GET /conversations/{conversation_id}/calls?limit=&before_started_at=&before_id=`
+  returns the call history of a conversation, newest first, to its members.
+  It contains metadata only.
+
+### Disconnections and several instances
+
+Closing one socket does not end a call: the participant may have other tabs
+or be connected to another backend instance. Each instance mirrors its socket
+counts into Redis every second (`chat-isen:presence:<user>`, one field per
+instance) and refreshes a liveness key `chat-isen:instance:<id>` with a 10 s
+TTL, so the counts of a crashed instance are ignored. The sweeper ends a call
+as `disconnected` when a participant (both for an active call, the caller for
+a ringing call) has no socket on any live instance for the whole grace delay.
+When Redis is configured but unreachable, presence is unknown and no call is
+ended. Without Redis the backend must run as a single instance: another
+instance's users would look offline.
+
 ## Catch-up after reconnect
 
 Keep the ID of the latest message processed in each conversation. After
@@ -311,8 +449,10 @@ events published while an instance was disconnected.
 Application errors use a stable frame, for example
 `{"type":"error","code":"forbidden"}`. Current codes include
 `invalid_event`, `invalid_request`, `unauthorized`, `forbidden`, `conflict`,
-`internal_error`, and `resync_required` (the connection fell behind the
-in-memory event buffer and needs a history refresh).
+`internal_error`, `resync_required`, and the call codes listed above
+(`invalid_state`, `busy`, `not_supported`, `payload_too_large`).
+`resync_required` means the connection fell behind the in-memory event buffer
+and needs a history refresh.
 
 The gateway sends a ping every 15 seconds and closes the socket if it receives
 no pong for 30 seconds. Clients should obtain a fresh ticket and reconnect

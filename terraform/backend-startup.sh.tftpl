@@ -11,6 +11,7 @@ DATABASE_SECRET="${database_secret}"
 JWT_SECRET="${jwt_secret}"
 CORS_SECRET="${cors_secret}"
 REDIS_SECRET="${redis_secret}"
+TURN_SECRET="${turn_secret}"
 
 # Docker credentials for Artifact Registry, using the VM service account.
 export HOME=/home/chronos
@@ -51,13 +52,14 @@ DATABASE_URL="$(read_secret "$DATABASE_SECRET")"
 JWT_SECRET_VALUE="$(read_secret "$JWT_SECRET")"
 CORS_ALLOWED_ORIGINS_VALUE="$(read_secret "$CORS_SECRET")"
 REDIS_URL_VALUE="$(read_secret "$REDIS_SECRET")"
-if [[ -z "$DATABASE_URL" || -z "$JWT_SECRET_VALUE" || -z "$CORS_ALLOWED_ORIGINS_VALUE" || -z "$REDIS_URL_VALUE" ]]; then
+TURN_SHARED_SECRET_VALUE="$(read_secret "$TURN_SECRET")"
+if [[ -z "$DATABASE_URL" || -z "$JWT_SECRET_VALUE" || -z "$CORS_ALLOWED_ORIGINS_VALUE" || -z "$REDIS_URL_VALUE" || -z "$TURN_SHARED_SECRET_VALUE" ]]; then
   echo "One or more required secrets resolved to an empty value" >&2
   exit 1
 fi
-printf 'DATABASE_URL=%s\nJWT_SECRET=%s\nCORS_ALLOWED_ORIGINS=%s\nREDIS_URL=%s\n' \
-  "$DATABASE_URL" "$JWT_SECRET_VALUE" "$CORS_ALLOWED_ORIGINS_VALUE" "$REDIS_URL_VALUE" > "$SECRETS_FILE"
-unset ACCESS_TOKEN DATABASE_URL JWT_SECRET_VALUE CORS_ALLOWED_ORIGINS_VALUE REDIS_URL_VALUE
+printf 'DATABASE_URL=%s\nJWT_SECRET=%s\nCORS_ALLOWED_ORIGINS=%s\nREDIS_URL=%s\nTURN_SHARED_SECRET=%s\n' \
+  "$DATABASE_URL" "$JWT_SECRET_VALUE" "$CORS_ALLOWED_ORIGINS_VALUE" "$REDIS_URL_VALUE" "$TURN_SHARED_SECRET_VALUE" > "$SECRETS_FILE"
+unset ACCESS_TOKEN DATABASE_URL JWT_SECRET_VALUE CORS_ALLOWED_ORIGINS_VALUE REDIS_URL_VALUE TURN_SHARED_SECRET_VALUE
 
 docker run -d \
   --name chat-isen-backend \
@@ -67,4 +69,6 @@ docker run -d \
   -e BACKEND_BIND_ADDR=0.0.0.0:${port} \
   -e BACKEND_PORT=${port} \
   -e RUST_LOG=info \
+  -e STUN_URLS="${stun_urls}" \
+  -e TURN_URLS="${turn_urls}" \
   "$IMAGE"

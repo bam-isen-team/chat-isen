@@ -1,5 +1,6 @@
 //! Shared resources made available to Axum request handlers.
 
+use crate::calls::presence::PresenceRegistry;
 use crate::config::Config;
 use crate::messaging::MessagingEventBus;
 use crate::redis_bus::RedisRuntime;
@@ -20,6 +21,8 @@ pub struct AppState {
     pub(crate) redis: RedisRuntime,
     /// Process-local authenticated WebSocket connection counts by user.
     pub(crate) presence: std::sync::Arc<PresenceStore>,
+    /// Presence across instances (Redis), used to end calls of departed users.
+    pub(crate) presence_registry: PresenceRegistry,
 }
 
 impl AppState {
@@ -27,14 +30,19 @@ impl AppState {
     pub fn new(pool: deadpool_postgres::Pool, config: std::sync::Arc<Config>) -> Self {
         let redis = RedisRuntime::new(config.redis_url.as_deref())
             .expect("REDIS_URL was validated while loading configuration");
-        let messaging_events = MessagingEventBus::new(redis.clone());
+        // One identity per process: tags Redis events (anti-echo) and presence fields.
+        let instance_id = uuid::Uuid::new_v4();
+        let messaging_events = MessagingEventBus::new(redis.clone(), instance_id);
+        let presence = std::sync::Arc::new(PresenceStore::default());
+        let presence_registry = PresenceRegistry::new(instance_id, presence.clone(), redis.clone());
         Self {
             pool,
             config,
             ws_tickets: std::sync::Arc::new(WsTicketStore::default()),
             messaging_events,
             redis,
-            presence: std::sync::Arc::new(PresenceStore::default()),
+            presence,
+            presence_registry,
         }
     }
 }

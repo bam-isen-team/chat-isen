@@ -1,4 +1,4 @@
-use backend::{config, routes, state};
+use backend::{calls, config, routes, state};
 
 #[tokio::main]
 /// Load configuration, prepare application state, and serve HTTP requests.
@@ -26,6 +26,10 @@ async fn main() {
 
     let bind_addr = config.bind_addr();
     let app_state = state::AppState::new(pool, std::sync::Arc::new(config));
+
+    // Expire unanswered calls and end calls whose participant left, including
+    // calls left behind by a restart or another instance's crash.
+    calls::spawn_call_sweeper(app_state.clone());
 
     let app = routes::build_router(app_state);
     let listener = tokio::net::TcpListener::bind(bind_addr)

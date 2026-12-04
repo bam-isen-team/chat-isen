@@ -31,8 +31,12 @@ Apply each new migration exactly once, in numeric order. For example, an
 existing database that has migration `001_schema` must also receive
 `002_messaging_model.up.sql` before the backend uses the Issue #11 schema.
 It must also receive `003_message_receipts.up.sql` before the backend handles
-Issue #12 delivery and read receipt events, then `004_client_message_id.up.sql`
-before the backend handles idempotent message sends.
+Issue #12 delivery and read receipt events, and
+`004_call_lifecycle.up.sql` before the backend handles audio/video calls.
+Migration 004 renames the values of the 001 `calls` table (`voice` → `audio`,
+`pending` → `ringing`, `ongoing` → `active`, `rejected` → `declined`) and its
+timestamps (`created_at` → `started_at`, `started_at` → `answered_at`); its
+down file restores the 001 schema exactly.
 
 ## Reverting a migration
 

@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
-use crate::redis_bus::RedisRuntime;
+use crate::{
+    calls::{model::CallResponse, signal::WebRtcSignal},
+    redis_bus::RedisRuntime,
+};
 
 use super::handlers::{ConversationResponse, MessageResponse};
 
@@ -128,6 +131,29 @@ pub(crate) struct TypingUpdatedEvent {
     pub(crate) is_typing: bool,
 }
 
+/// A call lifecycle transition committed to PostgreSQL, for both participants.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct CallChangedEvent {
+    /// Call metadata after the transition.
+    pub(crate) call: CallResponse,
+}
+
+/// A WebRTC signaling message for the other participant of a live call.
+///
+/// It is relayed through Redis Pub/Sub (which keeps nothing) and its payload
+/// is redacted from `Debug` output.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct WebRtcSignalEvent {
+    /// Live call the message belongs to.
+    pub(crate) call_id: Uuid,
+    /// Participant who sent the message.
+    pub(crate) from_user_id: Uuid,
+    /// Other participant, derived from the stored call by the server.
+    pub(crate) to_user_id: Uuid,
+    /// SDP or ICE payload, never persisted.
+    pub(crate) signal: WebRtcSignal,
+}
+
 /// Event consumed by local WebSocket connections and optionally relayed through Redis.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "event", rename_all = "snake_case")]
@@ -144,6 +170,10 @@ pub(crate) enum MessagingEvent {
     PresenceUpdated(PresenceUpdatedEvent),
     /// A participant's ephemeral typing state changed.
     TypingUpdated(TypingUpdatedEvent),
+    /// A call changed state.
+    CallChanged(CallChangedEvent),
+    /// A WebRTC offer, answer or ICE candidate for one call participant.
+    WebRtcSignal(WebRtcSignalEvent),
 }
 
 /// One Redis message tagged with its originating backend instance.
@@ -166,9 +196,10 @@ pub(crate) struct MessagingEventBus {
 
 impl MessagingEventBus {
     /// Create the local event bus and start Redis publisher/subscriber tasks.
-    pub(crate) fn new(redis: RedisRuntime) -> Self {
+    ///
+    /// `instance_id` tags published events so this instance ignores their echo.
+    pub(crate) fn new(redis: RedisRuntime, instance_id: Uuid) -> Self {
         let (sender, _) = broadcast::channel(MESSAGE_EVENT_CAPACITY);
-        let instance_id = Uuid::new_v4();
         let redis_publisher = redis.client().map(|client| {
             let (publisher, receiver) = mpsc::channel(REDIS_PUBLISH_QUEUE_CAPACITY);
             tokio::spawn(publish_redis_events(receiver, redis.clone(), instance_id));
@@ -415,7 +446,7 @@ mod tests {
     #[tokio::test]
     async fn keeps_local_event_delivery_when_redis_is_disabled() {
         let redis = RedisRuntime::new(None).expect("disabled Redis runtime");
-        let bus = MessagingEventBus::new(redis);
+        let bus = MessagingEventBus::new(redis, Uuid::new_v4());
         let mut receiver = bus.subscribe();
 
         assert!(bus.publish(receipt_event()));
@@ -431,8 +462,8 @@ mod tests {
             .expect("TEST_REDIS_URL must point to a dedicated test Redis instance");
         let redis_a = RedisRuntime::new(Some(&redis_url)).expect("valid Redis URL for instance A");
         let redis_b = RedisRuntime::new(Some(&redis_url)).expect("valid Redis URL for instance B");
-        let bus_a = MessagingEventBus::new(redis_a.clone());
-        let bus_b = MessagingEventBus::new(redis_b.clone());
+        let bus_a = MessagingEventBus::new(redis_a.clone(), Uuid::new_v4());
+        let bus_b = MessagingEventBus::new(redis_b.clone(), Uuid::new_v4());
         let mut events_a = bus_a.subscribe();
         let mut events_b = bus_b.subscribe();
 

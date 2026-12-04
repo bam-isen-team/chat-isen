@@ -77,6 +77,18 @@ impl RedisRuntime {
             .store(available, Ordering::Release);
     }
 
+    /// Return the shared command connection when it is currently established.
+    pub(crate) async fn connection(&self) -> Option<ConnectionManager> {
+        self.connection.read().await.clone()
+    }
+
+    /// Mark the command connection as failed and request a fresh one.
+    pub(crate) async fn report_failure(&self) {
+        self.status.store(STATUS_UNAVAILABLE, Ordering::Release);
+        *self.connection.write().await = None;
+        self.reconnect_requested.notify_one();
+    }
+
     /// Publish one serialized event through the dedicated publisher connection.
     pub(crate) async fn publish(
         &self,

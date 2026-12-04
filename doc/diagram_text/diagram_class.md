@@ -1,107 +1,130 @@
+# Backend Class Diagram
+
+Model inferred from the current Rust handlers and PostgreSQL migrations.
+
+```mermaid
 classDiagram
-    %% Classes principales
-    class Session {
-        -id : Uuid
-        -token : String (session ou JWT : à confirmer)
-        -createdAt : DateTime
-        -expiresAt : DateTime
-        +isValid() bool
-        +revoke()
-    }
+    direction LR
 
     class User {
-        -id : Uuid
-        -username : String
-        -email : String
-        -passwordHash : String
-        -displayName : String
-        -avatarUrl : String
-        -presenceStatus : PresenceStatus
-        -createdAt : DateTime
-        +updateProfile()
-        +changePassword()
+        +Uuid id
+        +String username
+        +String email
+        +String password_hash
+        +String display_name
+        +String avatar_url
+        +int token_version
+        +DateTime created_at
+        +DateTime updated_at
     }
 
-    class Call {
-        -id : Uuid
-        -callType : CallType &#123;VOICE, VIDEO&#125;
-        -status : CallStatus &#123;PENDING, ONGOING, ENDED, REJECTED, MISSED&#125;
-        -startedAt : DateTime
-        -endedAt : DateTime
-        +accept()
-        +reject()
-        +hangUp()
-        +duration() int
-    }
-
-    class QualityMetric {
-        -timestamp : DateTime
-        -latencyMs : f32
-        -packetLoss : f32
-        -jitterMs : f32
-        (source : WebRTC getStats)
-    }
-
-    class Membership {
-        -role : MemberRole &#123;MEMBER, ADMIN&#125;
-        -joinedAt : DateTime
-        -lastReadMessageId : Uuid
-    }
-
-    class Message {
-        -id : Uuid
-        -content : String
-        -sentAt : DateTime
-        -status : MessageStatus &#123;SENT, DELIVERED, READ&#125;
-        +markAsRead()
-    }
-
-    class Attachment["Attachment (BONUS)"] {
-        -id : Uuid
-        -fileName : String
-        -size : u64
-        -mimeType : String
-        -storageUrl : String
+    class RefreshToken {
+        +Uuid id
+        +Uuid user_id
+        +Bytes token_hash
+        +Uuid family
+        +DateTime created_at
+        +DateTime expires_at
+        +DateTime revoked_at
+        +Uuid replaced_by
     }
 
     class Conversation {
-        <<abstract>>
-        -id : Uuid
-        -createdAt : DateTime
-        +isMember(user : User) bool
-        +addMessage(message : Message)
-        +history(since : DateTime) Vec~Message~
+        +Uuid id
+        +ConversationKind kind
+        +String name
+        +String direct_pair_key
+        +Uuid created_by
+        +DateTime created_at
+        +DateTime updated_at
     }
 
-    class PrivateConversation {
-        (exactly 2 members)
+    class ConversationParticipant {
+        +Uuid conversation_id
+        +Uuid user_id
+        +MemberRole role
+        +DateTime joined_at
+        +Uuid last_read_message_id
+        +DateTime last_read_at
+        +Uuid last_delivered_message_id
+        +DateTime last_delivered_at
     }
 
-    class GroupConversation {
-        -name : String
-        +addMember(user : User)
-        +removeMember(user : User)
+    class Message {
+        +Uuid id
+        +Uuid conversation_id
+        +Uuid sender_id
+        +String content
+        +Uuid client_message_id
+        +DateTime created_at
+        +DateTime updated_at
     }
 
-    %% Relations et cardinalités
-    User "1" -- "0..*" Session : owns
-    User "1" -- "0..*" Call : callee
-    User "1" -- "0..*" Call : caller
-    Call "1" *-- "0..*" QualityMetric : metrics
+    class Call {
+        +Uuid id
+        +Uuid conversation_id
+        +Uuid caller_id
+        +Uuid callee_id
+        +CallType call_type
+        +CallStatus status
+        +DateTime started_at
+        +DateTime answered_at
+        +DateTime ended_at
+        +EndReason end_reason
+    }
 
-    User "1" -- "0..*" Membership
-    Conversation "1" -- "0..*" Membership
+    class ConversationKind {
+        <<enumeration>>
+        private
+        group
+    }
 
-    User "1" -- "0..*" Message : sender
+    class MemberRole {
+        <<enumeration>>
+        member
+        admin
+    }
+
+    class CallType {
+        <<enumeration>>
+        audio
+        video
+    }
+
+    class CallStatus {
+        <<enumeration>>
+        ringing
+        active
+        declined
+        missed
+        ended
+    }
+
+    class EndReason {
+        <<enumeration>>
+        hangup
+        declined
+        timeout
+        disconnected
+        failed
+    }
+
+    User "1" --> "0..*" RefreshToken : owns
+    User "1" --> "0..*" ConversationParticipant : participates
+    Conversation "1" *-- "0..*" ConversationParticipant : members
     Conversation "1" *-- "0..*" Message : contains
-    Message "1" .. "0..*" Attachment : attachment (bonus)
+    User "0..*" <-- "0..1" Message : sender
+    Conversation "0..*" <-- "0..1" Call : calls
+    User "0..*" <-- "0..1" Call : caller
+    User "0..*" <-- "0..1" Call : callee
+    Message "0..*" <-- "0..1" ConversationParticipant : read / delivery cursor
+    Conversation ..> ConversationKind : kind
+    ConversationParticipant ..> MemberRole : role
+    Call ..> CallType : call_type
+    Call ..> CallStatus : status
+    Call ..> EndReason : end_reason
 
-    Conversation <|-- PrivateConversation
-    Conversation <|-- GroupConversation
-
-    %% Note d'implémentation
-    note for Conversation "Implémentation : structs Rust (backend) persistées dans PostgreSQL.\nRust n'a pas d'héritage : Conversation sera plutôt un enum ou un trait."
-
-    %% Style spécifique pour la classe bonus en pointillés
-    style Attachment fill:#f3f4f6,stroke:#6b7280,stroke-dasharray: 5 5
-```[cite: 2]
+    note for RefreshToken "The access JWT is not persisted. Only the refresh token hash is stored; the raw token is sent in an HttpOnly cookie."
+    note for Call "SDP and ICE candidates are sent over WebSocket and are not stored in the database. The quality_metrics table exists in the initial migration, but the current backend does not write call metrics to it."
+    note for Message "The attachments table exists in the initial migration, but no current backend handler uses it."
+```

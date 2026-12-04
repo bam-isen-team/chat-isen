@@ -64,6 +64,24 @@ fi
 
 printf 'DATABASE_URL=%s\nJWT_SECRET=%s\nCORS_ALLOWED_ORIGINS=%s\nREDIS_URL=%s\n' \
   "$DATABASE_URL" "$JWT_SECRET_VALUE" "$CORS_ALLOWED_ORIGINS_VALUE" "$REDIS_URL_VALUE" > "$SECRETS_FILE"
+
+# TURN settings are published by Terraform as VM metadata; keep them across
+# deployments. The shared secret itself is read from Secret Manager here.
+metadata_attribute() {
+  curl --fail --silent -H 'Metadata-Flavor: Google' \
+    "http://metadata.google.internal/computeMetadata/v1/instance/attributes/$1" 2>/dev/null || true
+}
+TURN_SECRET_NAME="$(metadata_attribute turn-secret-name)"
+if [[ -n "$TURN_SECRET_NAME" ]]; then
+  TURN_SHARED_SECRET_VALUE="$(read_secret "$TURN_SECRET_NAME")"
+  if [[ -z "$TURN_SHARED_SECRET_VALUE" ]]; then
+    echo "The TURN shared secret resolved to an empty value" >&2
+    exit 1
+  fi
+  printf 'TURN_SHARED_SECRET=%s\nSTUN_URLS=%s\nTURN_URLS=%s\n' \
+    "$TURN_SHARED_SECRET_VALUE" "$(metadata_attribute stun-urls)" "$(metadata_attribute turn-urls)" >> "$SECRETS_FILE"
+  unset TURN_SHARED_SECRET_VALUE
+fi
 unset ACCESS_TOKEN DATABASE_URL JWT_SECRET_VALUE CORS_ALLOWED_ORIGINS_VALUE REDIS_URL_VALUE
 
 # Keep the COS host firewall rule used by the backend listener.

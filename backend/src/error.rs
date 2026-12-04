@@ -43,6 +43,10 @@ pub enum AppError {
     #[error("unauthorized")]
     Unauthenticated,
 
+    /// The resource exists but its current state forbids the operation: 409.
+    #[error("{0}")]
+    StateConflict(&'static str),
+
     /// Anything unexpected: 500 with a generic body — the real cause is
     /// logged server-side only (cf. ADR-001: no internal detail in answers).
     #[error("internal server error")]
@@ -62,6 +66,7 @@ impl IntoResponse for AppError {
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
             AppError::Forbidden => (StatusCode::FORBIDDEN, self.to_string()),
             AppError::Unauthenticated => (StatusCode::UNAUTHORIZED, self.to_string()),
+            AppError::StateConflict(msg) => (StatusCode::CONFLICT, (*msg).to_owned()),
             AppError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()),
         };
 

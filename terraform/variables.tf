@@ -62,9 +62,21 @@ variable "backend_port" {
 }
 
 variable "turn_image" {
-  description = "Optional Container-Optimized OS container image for the STUN/TURN VM. Empty leaves it as a base VM for later configuration."
+  description = "coturn container image run by the STUN/TURN VM startup script."
+  type        = string
+  default     = "docker.io/coturn/coturn:4.7"
+}
+
+variable "turn_domain_name" {
+  description = "Public DNS name of the STUN/TURN server (A record to the turn_public_ip output). Empty: clients use the static IP."
   type        = string
   default     = ""
+}
+
+variable "turn_tls_enabled" {
+  description = "Enable TURN/TLS on TCP 443. Requires a certificate for turn_domain_name in /var/lib/coturn-tls on the VM (fullchain.pem, privkey.pem) and its renewal; keep false until then."
+  type        = bool
+  default     = false
 }
 
 variable "github_repository" {
@@ -74,9 +86,13 @@ variable "github_repository" {
 }
 
 variable "turn_udp_ports" {
-  description = "TURN relay UDP port range."
+  description = "TURN relay UDP port range, used both by coturn (min-port/max-port) and by the firewall."
   type        = string
   default     = "49152-65535"
+  validation {
+    condition     = can(regex("^[0-9]+-[0-9]+$", var.turn_udp_ports))
+    error_message = "turn_udp_ports must look like 49152-65535."
+  }
 }
 
 variable "sql_tier" {

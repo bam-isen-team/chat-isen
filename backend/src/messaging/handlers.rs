@@ -1277,7 +1277,7 @@ pub(crate) async fn validate_identity(
 }
 
 /// Return the user's role in a conversation or hide the conversation with 403.
-pub(super) async fn ensure_participant(
+pub(crate) async fn ensure_participant(
     state: &AppState,
     conversation_id: Uuid,
     user_id: Uuid,

@@ -5,6 +5,8 @@
 
 /// Authentication endpoints, token handling, and password utilities.
 pub mod auth;
+/// 1-to-1 audio/video calls: lifecycle, signaling, history and TURN credentials.
+pub mod calls;
 /// Application configuration loaded from environment variables.
 pub mod config;
 /// Shared API error types and their HTTP response mapping.

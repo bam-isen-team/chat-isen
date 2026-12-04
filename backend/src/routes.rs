@@ -43,6 +43,8 @@ use crate::state::AppState;
         crate::messaging::handlers::delete_group,
         crate::messaging::handlers::leave_group,
         crate::messaging::handlers::change_participant_role,
+        crate::calls::handlers::list_conversation_calls,
+        crate::calls::handlers::get_ice_servers,
         crate::websocket::create_ws_ticket
     ),
     components(
@@ -65,6 +67,13 @@ use crate::state::AppState;
             crate::messaging::handlers::MemberRole,
             crate::messaging::handlers::MessagesPage,
             crate::messaging::handlers::MessagesSincePage,
+            crate::calls::model::CallResponse,
+            crate::calls::model::CallType,
+            crate::calls::model::CallStatus,
+            crate::calls::model::EndReason,
+            crate::calls::handlers::CallsPage,
+            crate::calls::turn::IceServer,
+            crate::calls::turn::IceServersResponse,
             crate::websocket::WsTicketResponse
         )
     ),
@@ -152,6 +161,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/conversations/{conversation_id}/leave",
             post(crate::messaging::handlers::leave_group),
+        )
+        .route(
+            "/conversations/{conversation_id}/calls",
+            get(crate::calls::handlers::list_conversation_calls),
+        )
+        .route(
+            "/calls/{call_id}/ice-servers",
+            get(crate::calls::handlers::get_ice_servers),
         )
         .route(
             "/conversations/{conversation_id}",
@@ -339,5 +356,32 @@ mod tests {
         let openapi = ApiDoc::openapi();
 
         assert!(openapi.paths.paths.contains_key("/health/redis"));
+    }
+
+    #[rstest]
+    #[case("/conversations/{conversation_id}/calls")]
+    #[case("/calls/{call_id}/ice-servers")]
+    fn call_routes_are_documented_in_openapi(#[case] path: &str) {
+        let openapi = ApiDoc::openapi();
+
+        assert!(openapi.paths.paths.contains_key(path));
+    }
+
+    #[rstest]
+    #[case("/conversations/00000000-0000-0000-0000-000000000001/calls")]
+    #[case("/calls/00000000-0000-0000-0000-000000000001/ice-servers")]
+    #[tokio::test]
+    async fn call_routes_require_an_access_token(#[case] uri: &str) {
+        let response = test_router()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .body(Body::empty())
+                    .expect("build call request"),
+            )
+            .await
+            .expect("call route response");
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }

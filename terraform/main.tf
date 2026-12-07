@@ -385,7 +385,7 @@ resource "google_compute_instance" "turn" {
 resource "google_compute_health_check" "backend" {
   name                = "${var.app_name}-backend-health"
   check_interval_sec  = 10
-  timeout_sec         = 5
+  timeout_sec         = 3600
   healthy_threshold   = 2
   unhealthy_threshold = 3
   http_health_check {
@@ -433,17 +433,26 @@ resource "google_compute_backend_service" "backend" {
 resource "google_compute_security_policy" "armor" {
   name = "${var.app_name}-armor"
   type = "CLOUD_ARMOR"
-  rule {
-    action   = "allow"
-    priority = 2147483647
-    match {
-      versioned_expr = "SRC_IPS_V1"
-      config {
-        src_ip_ranges = ["*"]
-      }
+rule {
+  action   = "rate_based_ban"
+  priority = 1000
+  match {
+    expr {
+      expression = "request.path.matches('^/auth/login')"
     }
-    description = "Default allow; add application-specific Cloud Armor rules here."
   }
+  rate_limit_options {
+    conform_action = "allow"
+    exceed_action  = "deny(429)"
+    enforce_on_key = "IP"
+    rate_limit_threshold {
+      count        = 10
+      interval_sec = 60
+    }
+    ban_duration_sec = 300
+  }
+  description = "Rate limiting sur /auth/login (T17)"
+}
 }
 
 # These resources are now optional (count): keep existing state entries instead of recreating them.
@@ -497,8 +506,13 @@ resource "google_certificate_manager_certificate_map_entry" "https" {
 }
 
 resource "google_compute_url_map" "https" {
-  name            = "${var.app_name}-url-map"
-  default_service = google_compute_backend_service.backend.id
+name = "chat-isen-http-redirect-map"
+
+  default_url_redirect {
+    https_redirect         = true
+    redirect_response_code = "MOVED_PERMANENTLY_DEFAULT"
+    strip_query            = false
+  }
 }
 
 resource "google_compute_target_https_proxy" "https" {
@@ -515,6 +529,7 @@ resource "google_compute_global_forwarding_rule" "https" {
   target                = google_compute_target_https_proxy.https[0].id
   port_range            = "443"
   load_balancing_scheme = "EXTERNAL_MANAGED"
+  network_tier          = "PREMIUM"
 }
 
 # Without a backend domain there is no managed certificate: the load balancer is reachable over HTTP on its IP.

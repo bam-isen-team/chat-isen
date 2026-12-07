@@ -115,3 +115,9 @@ variable "labels" {
   type    = map(string)
   default = { app = "chat-isen", managed-by = "terraform" }
 }
+
+variable "alert_emails" {
+  description = "Liste des emails recevant les alertes Cloud Monitoring"
+  type        = list(string)
+  default     = ["putzangel6@gmail.com"]
+}

@@ -57,6 +57,9 @@ JWT_SECRET_VALUE="$(read_secret "$JWT_SECRET")"
 CORS_ALLOWED_ORIGINS_VALUE="$(read_secret "$CORS_SECRET")"
 REDIS_URL_VALUE="$(read_secret "$REDIS_SECRET")"
 
+STUN_URLS=$(curl -sf -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/attributes/stun-urls)
+TURN_URLS=$(curl -sf -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/attributes/turn-urls)
+
 if [[ -z "$DATABASE_URL" || -z "$JWT_SECRET_VALUE" || -z "$CORS_ALLOWED_ORIGINS_VALUE" || -z "$REDIS_URL_VALUE" ]]; then
   echo "One or more secrets resolved to an empty value" >&2
   exit 1

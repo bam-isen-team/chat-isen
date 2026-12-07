@@ -59,4 +59,16 @@ flowchart TB
     class Postgres,RedisSvc,Turn,ClientA,ClientB external
 ```
 
+## Architecture choice: modular monolith
+
+Chat ISEN is a school project with a limited scope and limited time and
+operational resources. We chose a modular monolith instead of microservices:
+maintaining, deploying, and monitoring several independent services would add
+cost and complexity that are not justified for this project.
+
+The backend is therefore deployed as one service, while its code is divided
+into modules by responsibility (`auth`, `users`, `messaging`, and `calls`).
+This keeps the code organized without requiring separate infrastructure and
+operations for each module.
+
 `attachments` and `quality_metrics` are defined by the migrations but are not used by the current handlers. Active metrics are exposed to Prometheus through the private router.

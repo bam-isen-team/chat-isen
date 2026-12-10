@@ -1,3 +1,6 @@
+# Diagramme de cas d'utilisation
+
+```mermaid
 flowchart LR
     %% Définition des styles
     classDef actor fill:#ffffff,stroke:#374151,stroke-width:1.5px,color:#1e293b
@@ -69,6 +72,6 @@ flowchart LR
 
     %% Style du cadre système
     style System fill:#ffffff,stroke:#374151,stroke-width:1.5px,color:#1e293b
-```[cite: 4]
+```
 
-*(Note : Mermaid ne propose pas encore de diagramme de cas d'utilisation UML natif. Ce code utilise un `flowchart` gauche-droite (`LR`) avec des nœuds arrondis `(["..."])` pour reproduire fidèlement les ovales, les relations `«include»` / `«extend»`, les éléments bonus en pointillés et la symétrie des acteurs)*[cite: 4].
+*Note : Mermaid ne propose pas de diagramme de cas d'utilisation UML natif. Ce flowchart gauche-droite utilise des nœuds arrondis pour représenter les cas d'utilisation, avec des relations `«include»` / `«extend»` et des cas bonus en pointillés.*

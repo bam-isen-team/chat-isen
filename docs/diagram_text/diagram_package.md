@@ -1,74 +1,147 @@
 # Backend Package Diagram
 
-Modules and dependencies found in `backend/src`.
+Package view of the Rust code structure and its compile-time dependencies.
+Mermaid has no dedicated package-diagram syntax, so this uses a Mermaid class
+diagram's namespaces as package boxes. The outer package is the Cargo package
+`backend`; it contains a binary target (`src/main.rs`) and a library target
+(`src/lib.rs`). Feature areas inside the library are Rust modules compiled
+into that library crate, not separately deployed services. File nodes name
+the Rust modules that form the dependency endpoints.
 
 ```mermaid
-flowchart TB
-    subgraph Backend["backend — Rust / Axum"]
-        Main["main.rs<br/>startup, configuration, background tasks"]
-        Routes["routes.rs<br/>HTTP router, OpenAPI, Swagger"]
-        State["state.rs<br/>shared AppState"]
-        Config["config.rs<br/>runtime configuration"]
-        Error["error.rs<br/>errors and HTTP responses"]
-        Auth["auth<br/>JWTs, passwords, refresh tokens,<br/>rate limiting"]
-        Users["users.rs<br/>profile search"]
-        Messaging["messaging<br/>handlers, services, repository,<br/>events and roles"]
-        Calls["calls<br/>lifecycle, signaling,<br/>presence, TURN, expiration"]
-        WebSocket["websocket.rs<br/>tickets, WS connections,<br/>real-time frames"]
-        Redis["redis_bus.rs<br/>Redis publishing and availability"]
-        Metrics["metrics.rs<br/>Prometheus metrics"]
-    end
+classDiagram
+    direction LR
 
-    Postgres[("PostgreSQL<br/>users, refresh tokens,<br/>conversations, messages, calls")]
-    RedisSvc[("Redis Pub/Sub<br/>cross-instance events and presence")]
-    Turn["TURN service<br/>temporary ICE credentials"]
-    ClientA["Browser A"]
-    ClientB["Browser B"]
+    namespace Backend {
+        class CargoManifest["Cargo.toml"]
 
-    Main --> Routes
-    Main --> State
-    Main --> Config
-    Routes --> Auth
-    Routes --> Users
-    Routes --> Messaging
-    Routes --> Calls
-    Routes --> WebSocket
-    Routes --> Metrics
-    State --> Config
-    State --> Redis
-    State --> Messaging
-    State --> Calls
-    State --> WebSocket
-    Auth --> Postgres
-    Users --> Postgres
-    Messaging --> Postgres
-    Messaging --> Redis
-    Calls --> Postgres
-    Calls --> Turn
-    Calls --> Redis
-    WebSocket --> Auth
-    WebSocket --> Messaging
-    WebSocket --> Calls
-    WebSocket --> Redis
-    Redis --> RedisSvc
-    ClientA -->|"HTTP / JSON"| Routes
-    ClientA <-->|"WebSocket: chat, receipts, signaling"| WebSocket
-    ClientA <-->|"peer-to-peer WebRTC media"| ClientB
+        namespace BinaryTarget {
+            class Main["src/main.rs"]
+        }
 
-    classDef external fill:#eef2ff,stroke:#6366f1,color:#1e293b
-    class Postgres,RedisSvc,Turn,ClientA,ClientB external
+        namespace LibraryTarget {
+            class LibraryRoot["src/lib.rs"]
+
+            namespace Auth {
+                class AuthHandlers["auth/handlers.rs"]
+                class AuthIdentity["auth/identity.rs"]
+                class AuthJwt["auth/jwt.rs"]
+                class AuthPassword["auth/password.rs"]
+                class AuthRateLimit["auth/rate_limit.rs"]
+                class AuthTokens["auth/tokens.rs"]
+            }
+
+            namespace Calls {
+                class CallsHandlers["calls/handlers.rs"]
+                class CallsModel["calls/model.rs"]
+                class CallsPresence["calls/presence.rs"]
+                class CallsService["calls/service.rs"]
+                class CallsSignal["calls/signal.rs"]
+                class CallsSweeper["calls/sweeper.rs"]
+                class CallsTurn["calls/turn.rs"]
+            }
+
+            namespace Messaging {
+                class MessagingHandlers["messaging/handlers.rs"]
+                class MessagingRole["messaging/member_role.rs"]
+                class MessagingRepository["messaging/repository.rs"]
+                class MessagingService["messaging/service.rs"]
+                class MessagingEvents["messaging/events.rs"]
+            }
+
+            class Config["config.rs"]
+            class Error["error.rs"]
+            class Metrics["metrics.rs"]
+            class RedisBus["redis_bus.rs"]
+            class Routes["routes.rs"]
+            class State["state.rs"]
+            class Users["users.rs"]
+            class WebSocket["websocket.rs"]
+        }
+    }
+
+    namespace ExternalRustCrates {
+        class Axum["axum"]
+        class Tokio["tokio"]
+        class DeadpoolPostgres["deadpool-postgres"]
+        class TokioPostgres["tokio-postgres"]
+        class RedisCrate["redis"]
+        class Argon2["argon2"]
+        class JsonWebToken["jsonwebtoken"]
+        class Utoipa["utoipa"]
+        class SwaggerUi["utoipa-swagger-ui"]
+        class TowerHttp["tower-http"]
+    }
+
+    %% Cargo targets and application composition
+    Main ..> LibraryRoot : imports backend crate
+    Main ..> Tokio : runtime and tasks
+    Main ..> DeadpoolPostgres : builds connection pool
+    Main ..> TokioPostgres : PostgreSQL configuration
+    Main ..> Routes : builds API routers
+    Main ..> State : creates AppState
+    Main ..> CallsSweeper : starts call cleanup
+
+    %% HTTP routes call feature handlers
+    Routes ..> AuthHandlers : authentication endpoints
+    Routes ..> Users : user search
+    Routes ..> MessagingHandlers : conversation and message endpoints
+    Routes ..> CallsHandlers : call endpoints
+    Routes ..> WebSocket : WebSocket routes
+    Routes ..> Metrics : metrics router
+    Routes ..> Axum
+    Routes ..> Utoipa
+    Routes ..> SwaggerUi
+    Routes ..> TowerHttp
+
+    %% Shared state and cross-feature dependencies
+    State ..> Config
+    State ..> Metrics
+    State ..> RedisBus
+    State ..> MessagingEvents : event bus
+    State ..> CallsPresence : presence registry
+    State ..> WebSocket : ticket and presence stores
+    AuthHandlers ..> State
+    AuthHandlers ..> Error
+    Users ..> AuthIdentity : authenticated identity
+    Users ..> MessagingHandlers : shared identity validation
+    Users ..> State
+    Users ..> Error
+    MessagingHandlers ..> AuthIdentity
+    MessagingHandlers ..> State
+    MessagingHandlers ..> Error
+    MessagingEvents ..> RedisBus : cross-instance events
+    CallsService ..> AuthIdentity
+    CallsService ..> State
+    CallsService ..> MessagingEvents : shared event bus
+    CallsService ..> Error
+    WebSocket ..> AuthIdentity
+    WebSocket ..> MessagingService
+    WebSocket ..> CallsService
+    WebSocket ..> State
+    WebSocket ..> Axum
+
+    %% Internal messaging dependencies
+    MessagingHandlers ..> MessagingService : delegates send operation
+    MessagingService ..> MessagingRepository : persists data
+    MessagingService ..> MessagingEvents : publishes after commit
+
+    %% Selected direct crate dependencies
+    AuthPassword ..> Argon2 : password hashing
+    AuthJwt ..> JsonWebToken : access tokens
+    MessagingRepository ..> DeadpoolPostgres
+    MessagingRepository ..> TokioPostgres
+    RedisBus ..> RedisCrate
+    RedisBus ..> Tokio
 ```
+
+The namespaces represent package boundaries; arrows represent dependencies.
+The diagram focuses on code packages. Browsers and runtime services such as
+PostgreSQL, Redis, and Coturn belong in the deployment and sequence diagrams.
 
 ## Architecture choice: modular monolith
 
-Chat ISEN is a school project with a limited scope and limited time and
-operational resources. We chose a modular monolith instead of microservices:
-maintaining, deploying, and monitoring several independent services would add
-cost and complexity that are not justified for this project.
-
-The backend is therefore deployed as one service, while its code is divided
-into modules by responsibility (`auth`, `users`, `messaging`, and `calls`).
-This keeps the code organized without requiring separate infrastructure and
-operations for each module.
-
-`attachments` and `quality_metrics` are defined by the migrations but are not used by the current handlers. Active metrics are exposed to Prometheus through the private router.
+The backend is deployed as one service, while its code is divided into modules
+by responsibility (`auth`, `users`, `messaging`, and `calls`). This keeps the
+code organized without requiring separate infrastructure and deployment for
+each feature area. The modules share the same process and `AppState`.
